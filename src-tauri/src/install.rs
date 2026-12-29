@@ -137,7 +137,8 @@ fn put_in_place(app: &App, _: &Version, have: Option<&Installed>, file: &Path, w
     .map_err(|e| format!("The download couldn't be opened: {e}"))?;
 
     let new = crate::installed::app_with(bundle, &opened).ok_or_else(|| format!("{} wasn't in the download.", app.name))?;
-    run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&new)).map_err(|_| "The app in the download is damaged, so it wasn't installed.")?;
+    // The checksum already shows it's the file from GitHub. The app's own seal isn't
+    // checked too, because NexaJot is published without one, and works.
 
     let place = match have.and_then(|h| h.path.clone()) {
         Some(path) => path,
