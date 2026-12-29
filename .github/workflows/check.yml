@@ -5,6 +5,9 @@ name: Check
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: Run only this job (installs, everyone, build, replace or clicks)
 
 permissions:
   contents: read
@@ -14,6 +17,7 @@ env:
 
 jobs:
   installs:
+    if: ${{ !inputs.only || inputs.only == 'installs' }}
     strategy:
       fail-fast: false
       matrix:
@@ -55,6 +59,7 @@ jobs:
           for f in ~/Library/Logs/DiagnosticReports/*.ips; do echo "$f"; head -c 3000 "$f"; done
 
   everyone:
+    if: ${{ !inputs.only || inputs.only == 'everyone' }}
     strategy:
       fail-fast: false
       matrix:
@@ -104,6 +109,7 @@ jobs:
           }
 
   build:
+    if: ${{ !inputs.only || inputs.only == 'build' }}
     strategy:
       fail-fast: false
       matrix:
@@ -151,6 +157,7 @@ jobs:
 
   # NexaShelf's setup has to take the place of Nexa Launcher 0.1.1, its old name.
   replace:
+    if: ${{ !inputs.only || inputs.only == 'replace' }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -179,6 +186,7 @@ jobs:
         run: for f in old question end new; do [ ! -f $f.jpg ] || echo "PICTURE $f $(base64 -w0 $f.jpg)"; done
 
   clicks:
+    if: ${{ !inputs.only || inputs.only == 'clicks' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
