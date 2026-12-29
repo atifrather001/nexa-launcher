@@ -36,6 +36,11 @@ jobs:
       - run: cargo test
       - run: cargo test real_download -- --ignored
       - run: cargo test real_install -- --ignored --nocapture
+      - name: Why an app didn't open
+        if: failure() && runner.os == 'macOS'
+        run: |
+          for a in /Applications/Nexa*.app; do echo "$a"; "$a/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$a/Contents/Info.plist")" & sleep 8; done; kill $(jobs -p) || true
+          for f in ~/Library/Logs/DiagnosticReports/*.ips; do echo "$f"; head -c 3000 "$f"; done
 
   build:
     strategy:

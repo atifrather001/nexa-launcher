@@ -358,7 +358,13 @@ mod tests {
             opened.arg(&path);
         }
         let mut opened = opened.spawn().unwrap();
-        std::thread::sleep(Duration::from_secs(12));
+        // Slow test machines need a while for the first open.
+        let open = (0..30).any(|_| {
+            std::thread::sleep(Duration::from_secs(2));
+            is_running(&path)
+        });
+        assert!(open, "{} didn't open", app.name);
+        std::thread::sleep(Duration::from_secs(5));
         assert!(is_running(&path), "{} didn't stay open", app.name);
         assert!(install(new).unwrap_err().contains("is open"));
         println!("{} opens, and isn't replaced while it's open", app.name);
