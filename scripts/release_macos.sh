@@ -36,4 +36,5 @@ shasum -a 256 "$FILE"
 
 [[ "$(gh release view "v$VERSION" --json isDraft -q .isDraft)" == true ]] || { echo "There's no draft for v$VERSION. Run Draft release on GitHub first."; exit 1; }
 gh release upload "v$VERSION" "$FILE" --clobber
+gh release edit "v$VERSION" --draft --target "$(git rev-parse HEAD)" >/dev/null   # publish from this code
 echo "Added to the draft of v$VERSION. It isn't public until you publish the draft on GitHub."
