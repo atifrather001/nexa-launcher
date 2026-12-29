@@ -20,7 +20,7 @@ jobs:
         include:
           - { os: windows-latest, app: nexapage }
           - { os: windows-latest, app: nexajot }
-          - { os: windows-latest, app: nexapass }
+          - { os: windows-latest, app: nexapass, rounds: 8 }
           - { os: macos-15-intel, app: nexajot }
           - { os: macos-15-intel, app: nexapass }
     runs-on: ${{ matrix.os }}
@@ -31,6 +31,7 @@ jobs:
         working-directory: src-tauri
     env:
       INSTALL_ID: ${{ matrix.app }}
+      INSTALL_ROUNDS: ${{ matrix.rounds || 1 }}
     steps:
       - uses: actions/checkout@v4
       - run: cargo test

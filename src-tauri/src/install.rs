@@ -229,7 +229,7 @@ fn put_in_place(app: &App, version: &Version, _: Option<&Installed>, file: &Path
     match (status.success(), there) {
         (true, true) => Ok(()),
         (true, false) => Err(format!("{}'s setup finished, but version {} isn't there. Try again, or get it from GitHub.", app.name, version.version)),
-        _ => Err(format!("{}'s setup stopped before it was finished. Close {} if it's open, then try again.", app.name, app.name)),
+        _ => Err(format!("{}'s setup stopped before it was finished (code {}). Close {} if it's open, then try again.", app.name, status.code().unwrap_or(-1), app.name)),
     }
 }
 
@@ -339,7 +339,8 @@ mod tests {
         let versions = &found.apps[&app.id];
         let (new, old) = (&versions[0], versions.get(1).unwrap_or(&versions[0]));
         let install = |v: &Version| install(app, v, find().as_ref(), &temp("install"), |_| ());
-        for v in [old, new, old] {
+        let rounds = std::env::var("INSTALL_ROUNDS").map_or(1, |r| r.parse().unwrap());
+        for v in [old, new, old].repeat(rounds) {
             install(v).unwrap();
             let now = find().unwrap();
             println!("{} {:?} {:?}", app.name, now.version, now.path);
