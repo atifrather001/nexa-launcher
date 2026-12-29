@@ -204,6 +204,6 @@ jobs:
         shell: bash
         run: |
           node scripts/try_windows.mjs "$PWD/src-tauri/target/debug/nexashelf.exe" || BAD=1
-          for f in screen about end; do [ ! -f $f.jpg ] || echo "PICTURE $f $(base64 -w0 $f.jpg)"; done
+          for f in grid table screen about end; do [ ! -f $f.jpg ] || echo "PICTURE $f $(base64 -w0 $f.jpg)"; done
           tasklist | grep -iE 'nexa|webview' | head; netstat -ano | grep 9222 || true
           exit ${BAD:-0}

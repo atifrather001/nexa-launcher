@@ -23,6 +23,21 @@ await page.locator('[data-do=get][data-id=nexapage]').waitFor();
 ok('lists 12 apps', (await page.locator('.grid').first().locator('.app').count()) === 12);
 ok('Mac-only apps are marked', /Mac only for now/.test(await card('nexaslate').textContent()));
 
+// Every app's logo, in both views.
+await page.setViewportSize({ width: 1100, height: 1500 }).catch(() => {});
+for (const view of ['grid', 'table']) {
+  if (view === 'table') await page.click('#vw');
+  const logos = await page.locator('.grid').first().locator('.app > img').evaluateAll((all) => Promise.all(all.map(async (i) => {
+    await i.decode().catch(() => {});
+    const box = i.getBoundingClientRect();
+    return { file: i.src.split('/').pop(), right: i.naturalWidth > 0 && box.width > 20 && box.height > 20 };
+  })));
+  console.log(logos.map((l) => l.file).join(' '));
+  ok(`12 different logos show in the ${view}`, new Set(logos.filter((l) => l.right).map((l) => l.file)).size === 12);
+  await shot(view);
+}
+await page.click('#vw');
+
 // The version before the newest, from the Versions window.
 await page.click('[data-do=versions][data-id=nexapage]');
 await page.locator('#dlg [data-do=get]').nth(1).click();
