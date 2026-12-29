@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  LAUNCHER_GITHUB_TOKEN: ${{ github.token }}
+
 jobs:
   installs:
     strategy:

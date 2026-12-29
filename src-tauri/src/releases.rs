@@ -69,7 +69,14 @@ pub fn open(url: &str) -> Result<impl std::io::Read, ureq::Error> {
 
 fn get(repo: &str) -> Result<Vec<Release>, String> {
     let url = format!("https://api.github.com/repos/{}/{repo}/releases?per_page=50", CATALOG.owner);
-    let mut answer = AGENT.get(&url).header("Accept", "application/vnd.github+json").call().map_err(|e| match e {
+    let ask = AGENT.get(&url).header("Accept", "application/vnd.github+json");
+    // Test machines share an address, and with it GitHub's hourly limit. Not in release builds.
+    #[cfg(debug_assertions)]
+    let ask = match std::env::var("LAUNCHER_GITHUB_TOKEN") {
+        Ok(token) => ask.header("Authorization", format!("Bearer {token}")),
+        Err(_) => ask,
+    };
+    let mut answer = ask.call().map_err(|e| match e {
         ureq::Error::StatusCode(403 | 429) => "GitHub's hourly limit was reached. Try again in an hour.".to_string(),
         ureq::Error::StatusCode(404) => "not found".to_string(),
         _ => "GitHub couldn't be reached. Check your internet connection.".to_string(),
