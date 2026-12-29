@@ -21,7 +21,7 @@ jobs:
           - { os: windows-latest, app: nexapage }
           - { os: windows-latest, app: nexajot }
           - { os: windows-latest, app: nexapass }
-          - { os: macos-15-intel, app: nexaslate }
+          - { os: macos-15-intel, app: nexajot }
           - { os: macos-15-intel, app: nexapass }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
