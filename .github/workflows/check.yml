@@ -85,12 +85,18 @@ jobs:
           $who = New-Object pscredential visitor, $password
           $env:TEMP = $env:TMP = 'C:\try'
           function Try-It {
-            $p = Start-Process C:\try\test.exe -ArgumentList 'everyone_refused --ignored --nocapture' -Credential $who -WorkingDirectory C:\try -LoadUserProfile -Wait -PassThru -RedirectStandardOutput C:\try\out.txt -RedirectStandardError C:\try\err.txt
+            $p = Start-Process C:\try\test.exe -ArgumentList 'everyone_refused --ignored --nocapture' -Credential $who -WorkingDirectory C:\try -LoadUserProfile -PassThru -RedirectStandardOutput C:\try\out.txt -RedirectStandardError C:\try\err.txt
+            $null = $p.Handle   # or the exit code is lost
+            for ($i = 0; -not $p.HasExited -and $i -lt 180; $i++) {
+              Start-Sleep 1
+              if ($asked = Get-Process consent -ErrorAction Ignore) { "Windows is asking"; Start-Sleep 5; $asked | Stop-Process -Force }
+            }
+            if (-not $p.HasExited) { "Still waiting after three minutes"; $p | Stop-Process -Force; exit 1 }
             Get-Content C:\try\out.txt, C:\try\err.txt | Out-Host
             if ($p.ExitCode) { exit $p.ExitCode }
           }
           Try-It
-          # Now Windows really asks. Nobody answers, and after two minutes it takes that as a no.
+          # Now Windows really asks, and its question is closed without a yes.
           if ($env:INSTALL_ID -eq 'nexacommander') {
             Set-ItemProperty $policy ConsentPromptBehaviorUser 3
             Set-ItemProperty $policy PromptOnSecureDesktop 0
