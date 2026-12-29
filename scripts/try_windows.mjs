@@ -9,7 +9,8 @@ for (let i = 0; !browser; i++) {
   await new Promise((r) => setTimeout(r, 1000));
   browser = await chromium.connectOverCDP('http://127.0.0.1:9222').catch((e) => { if (i > 30) throw e; });
 }
-const page = browser.contexts()[0].pages()[0];
+let page;
+while (!(page = browser.contexts()[0].pages()[0])) await new Promise((r) => setTimeout(r, 500));
 page.setDefaultTimeout(120000);
 let bad = 0;
 const ok = (what, right) => { console.log(right ? 'ok  ' : 'FAIL', what); if (!right) bad++; };
