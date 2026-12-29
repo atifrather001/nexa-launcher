@@ -1,0 +1,42 @@
+{
+  "owner": "atifrather001",
+  "apps": [
+    { "id": "nexacommander", "name": "NexaCommander", "repo": "NexaCommander", "desc": "Compare and sync folders in a two-panel file manager",
+      "mac": { "bundle": "com.nexasecure.nexacommander", "arm": "NexaCommander-*-mac-arm64.dmg", "intel": "NexaCommander-*-mac-x64.dmg" },
+      "win": { "name": "NexaCommander", "file": "NexaCommander-*-windows-x64-setup.exe" } },
+    { "id": "nexadownloader", "name": "NexaDownloader", "repo": "NexaDownloader", "desc": "Fast downloads, with browser extensions",
+      "mac": { "bundle": "com.nexadownloader.app", "arm": "NexaDownloader-macOS.zip", "intel": "NexaDownloader-macOS.zip" } },
+    { "id": "nexadub", "name": "NexaDub", "repo": "nexadub", "desc": "Dub videos into Urdu",
+      "mac": { "bundle": "com.nexadub.app", "arm": "NexaDub-*-macOS-arm64.dmg" },
+      "win": { "name": "NexaDub", "file": "NexaDub-*-Windows-x64-Setup.exe" } },
+    { "id": "nexajot", "name": "NexaJot", "repo": "NexaJot", "desc": "Notes with notebooks, tags and Evernote import",
+      "mac": { "bundle": "com.nexasecureai.jotly", "arm": "NexaJot*_universal.dmg", "intel": "NexaJot*_universal.dmg" },
+      "win": { "name": "NexaJot by NexaSecureAI", "file": "NexaJot*_x64-setup.exe" } },
+    { "id": "nexaleap", "name": "NexaLeap Box", "repo": "nexaleap-box", "desc": "Remote desktop to your Macs and PCs",
+      "win": { "name": "NexaLeap Box", "file": "NexaLeap-Box-*-x64.exe" } },
+    { "id": "nexanasikh", "name": "Nexanasikh", "repo": "nexanasikh", "desc": "Markdown editor for Urdu and Arabic",
+      "mac": { "bundle": "com.nexasecure.nexanasikh", "arm": "Nexanasikh-*-macOS-arm64.dmg" },
+      "win": { "name": "Nexanasikh", "file": "Nexanasikh-*-Windows-x64.exe" } },
+    { "id": "nexapage", "name": "NexaPage", "repo": "NexaPage", "desc": "Urdu word processor",
+      "mac": { "bundle": "com.nexasecureai.nexapage", "arm": "NexaPage-*-macOS-arm64.dmg" },
+      "win": { "name": "NexaPage", "file": "NexaPage-*-Windows-x64-Setup.exe" } },
+    { "id": "nexapass", "name": "NexaPass", "repo": "NexaPass", "desc": "Password manager that works offline",
+      "mac": { "bundle": "com.nexapass.app", "arm": "NexaPass-*-mac-arm64.dmg", "intel": "NexaPass-*-mac-x64.dmg" },
+      "win": { "name": "NexaPass", "file": "NexaPass-*-win-x64-setup.exe" } },
+    { "id": "nexapop", "name": "Nexapop", "repo": "nexapop", "desc": "Look up and translate a word in any app",
+      "win": { "name": "Nexapop", "file": "Nexapop-Setup-*.exe" } },
+    { "id": "nexareel", "name": "NexaReel", "repo": "NexaReel", "desc": "Record your screen and edit the video",
+      "mac": { "bundle": "com.nexasecure.nexareel", "arm": "NexaReel-*-mac-arm64.dmg", "intel": "NexaReel-*-mac-x64.dmg" },
+      "win": { "name": "NexaReel", "file": "NexaReel-*-windows-x64-setup.exe" } },
+    { "id": "nexashot", "name": "NexaShot", "repo": "nexashot", "desc": "Screenshots with markup and text grab",
+      "mac": { "bundle": "com.nexasecure.snapshot", "arm": "NexaShot-*-arm64.dmg", "intel": "NexaShot-*-x64.dmg" },
+      "win": { "name": "NexaShot", "file": "NexaShot-Setup-*-x64.exe" } },
+    { "id": "nexaslate", "name": "Nexaslate", "repo": "nexaslate", "desc": "Fast text and code editor",
+      "mac": { "bundle": "com.atifrather.slate", "arm": "Nexaslate-*.dmg", "intel": "Nexaslate-*.dmg" } }
+  ],
+  "games": [
+    { "id": "solitaire", "name": "Solitaire", "repo": "solitaire", "desc": "Klondike, Spider, FreeCell and Pyramid" },
+    { "id": "chroma-escape", "name": "Chroma Escape", "repo": "chroma-escape", "desc": "Sliding block puzzle with 48 levels" },
+    { "id": "orbit-bloom", "name": "Orbit Bloom", "repo": "orbit-bloom", "desc": "Marble shooter" }
+  ]
+}

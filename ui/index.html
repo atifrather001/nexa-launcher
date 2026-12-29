@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Nexa Launcher</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head><body>
+<svg class="defs" aria-hidden="true"><defs>
+<linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#35d3ff"/><stop offset=".5" stop-color="#2f78ff"/><stop offset="1" stop-color="#8d5bff"/></linearGradient>
+<linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#182660"/><stop offset="1" stop-color="#070c22"/></linearGradient>
+<linearGradient id="hot" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffc56b"/><stop offset="1" stop-color="#ff7a1c"/></linearGradient>
+<symbol id="logo" viewBox="0 0 100 100"><rect x="4" y="4" width="92" height="92" rx="23" fill="url(#face)" stroke="url(#edge)" stroke-width="4"/><g fill="url(#edge)"><rect x="22" y="22" width="25" height="25" rx="7"/><rect x="22" y="53" width="25" height="25" rx="7"/><rect x="53" y="53" width="25" height="25" rx="7"/></g><path d="M54 46 74 26M59 24h17v17" fill="none" stroke="url(#hot)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="inf" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6M12 7.2v.1" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+<symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><path d="M12 2v3.500M12 18.500V22M2 12h3.500M18.500 12H22M4.930 4.930l2.470 2.470M16.600 16.600l2.470 2.470M19.070 4.930l-2.470 2.470M7.400 16.600l-2.470 2.470" stroke="currentColor" stroke-width="3.600"/></symbol>
+<symbol id="gr" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" fill="currentColor"/></symbol>
+<symbol id="li" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="2.400" stroke-linecap="round"/></symbol></defs></svg>
+<div class="head">
+<header class="top"><div class="brand"><svg aria-hidden="true"><use href="#logo"/></svg><div><h1 id="name"></h1><p>All your Nexa apps in one place</p></div></div>
+<button id="chk" class="ghost">Check for Updates</button>
+<button id="abt" class="icon ghost" aria-label="About" title="About"><svg aria-hidden="true"><use href="#inf"/></svg></button>
+<button id="set" class="icon ghost" aria-label="Settings" title="Settings"><svg aria-hidden="true"><use href="#gear"/></svg></button></header>
+<div class="bar"><div class="tabs" id="tabs"></div><input id="q" type="search" placeholder="Search apps" aria-label="Search apps">
+<button id="vw" class="icon ghost"></button></div>
+<div class="band calm" id="band" role="status"></div>
+</div>
+<main id="out"></main>
+<dialog id="dlg"></dialog><div id="toast" role="status" popover="manual"></div>
+<script src="app.js"></script>
+</body></html>
