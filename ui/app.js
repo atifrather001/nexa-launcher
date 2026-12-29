@@ -4,7 +4,7 @@ const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const icon = (n) => `<svg aria-hidden="true"><use href="#${n}"/></svg>`;
 
 let info = {}, data = { checked: 0, apps: [], games: [] }, tab = 'all', query = '', checking = false, problem = '';
-const jobs = {}, errors = {}, queue = []; // by app id; queue holds [id, version]
+const jobs = {}, errors = {}, queue = []; // by app id; queue holds [id, version, whether it came from Update All]
 let running = false;
 const SET = { every: '6', games: true, off: true, table: false };
 try { Object.assign(SET, JSON.parse(localStorage.settings)); } catch {}
@@ -104,24 +104,53 @@ function goBack(a, version) {
 <div class="btns"><button class="up" data-do="get" data-id="${a.id}" data-v="${esc(version)}">Go back to ${esc(version)}</button><button class="ghost" data-do="close">Keep ${esc(a.version)}</button></div>`);
 }
 
-function add(a, version) {
+// Windows asks for an OK for each app that is installed for everyone on the PC,
+// so those come last, and they can be left out.
+function updateAll() {
+  const updates = data.apps.filter((a) => a.update && !jobs[a.id]), asks = updates.filter((a) => a.for_everyone), rest = updates.filter((a) => !a.for_everyone);
+  const start = (apps) => apps.forEach((a) => add(a, newest(a).version, true));
+  if (!asks.length) return start(updates);
+  const many = asks.length > 1;
+  show(`<div class="hd"><h2>Windows will ask for your OK</h2></div>
+<p>${asks.map((a) => esc(a.name)).join(', ')} ${many ? 'are' : 'is'} installed for everyone on this PC, so Windows asks before ${many ? 'each one changes' : 'it changes'}. That’s ${many ? `${asks.length} questions` : 'one question'}.</p>
+<p>It says the publisher is unknown, because the apps aren’t signed yet. The launcher checks each file against GitHub first.</p>
+<div class="btns"><button class="up" id="every">Update ${updates.length > 1 ? `all ${updates.length}` : 'it'}</button>${rest.length ? `<button class="ghost" id="rest">Only the ${rest.length > 1 ? `${rest.length} that don’t ask` : 'one that doesn’t ask'}</button>` : ''}<button class="ghost" data-do="close">Not now</button></div>`);
+  $('#every').onclick = () => { dlg.close(); start([...rest, ...asks]); };
+  if (rest.length) $('#rest').onclick = () => { dlg.close(); start(rest); };
+}
+
+function add(a, version, all) {
   if (jobs[a.id]) return;
   delete errors[a.id];
   jobs[a.id] = { text: 'Waiting its turn', part: 0 };
-  queue.push([a.id, version]);
+  queue.push([a.id, version, all]);
   draw(); next();
 }
 async function next() {
   if (running || !queue.length) return;
   running = true;
-  const [id, version] = queue.shift(), a = data.apps.find((x) => x.id === id), total = a.versions.find((v) => v.version === version).size;
+  const [id, version, all] = queue.shift(), a = data.apps.find((x) => x.id === id), total = a.versions.find((v) => v.version === version).size;
   const step = (text, part) => { jobs[id] = { text, part }; const e = $(`#act-${id}`); if (e) e.innerHTML = working(jobs[id]); };
   const progress = new Channel();
-  progress.onmessage = (done) => { if (jobs[id]) step(...(done == null ? ['Installing'] : [`Downloading ${(done / 1e6).toFixed(1)} of ${size(total)}`, done / total])); };
+  progress.onmessage = (s) => {
+    if (!jobs[id]) return;
+    if (s === 'asking') step('Waiting for your OK in Windows');
+    else if (s === 'placing') step('Installing');
+    else step(`Downloading ${(s.downloading / 1e6).toFixed(1)} of ${size(total)}`, s.downloading / total);
+  };
   step('Starting the download', 0);
   try {
-    await invoke('install_app', { id, version, progress });
-    say(`${a.name} ${version} is installed.`);
+    if (await invoke('install_app', { id, version, progress }) === 'installed') say(`${a.name} ${version} is installed.`);
+    else {
+      errors[id] = `Windows didn’t get your OK, so ${a.name} is still on ${a.version ?? 'the version it had'}. Nothing was changed.`;
+      // One no ends the questions from Update All.
+      const asks = ([other, , too]) => all && too && data.apps.find((x) => x.id === other).for_everyone;
+      for (const [other] of queue.filter(asks)) {
+        delete jobs[other];
+        errors[other] = `Not updated, because Windows didn’t get your OK for ${a.name}. Press Update when you’re ready.`;
+      }
+      queue.splice(0, queue.length, ...queue.filter((x) => !asks(x)));
+    }
   } catch (e) { errors[id] = typeof e === 'string' ? e : 'Something went wrong. Please try again.'; }
   delete jobs[id];
   try { data = await invoke('show'); } catch {}
@@ -189,7 +218,7 @@ document.addEventListener('click', (e) => {
   ({
     tab() { tab = id; draw(); },
     get() { dlg.close(); add(a, v ?? newest(a).version); },
-    all() { data.apps.filter((x) => x.update).forEach((x) => add(x, newest(x).version)); },
+    all() { updateAll(); },
     back() { goBack(a, v); },
     unpin() { invoke('unpin', { id }).then(() => invoke('show')).then((d) => { data = d; dlg.close(); draw(); }).catch(tell); },
     github() { page('version', { id, version: newest(a).version }); },

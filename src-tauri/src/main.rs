@@ -6,6 +6,7 @@ mod installed;
 mod releases;
 
 use catalog::{Computer, CATALOG};
+use install::{Outcome, Step};
 use releases::{Found, Version};
 use serde::Serialize;
 use std::{
@@ -42,6 +43,8 @@ struct Row {
     installed: bool,
     version: Option<String>,
     can_open: bool,
+    /// Changing it needs an administrator, and Windows asks for that.
+    for_everyone: bool,
     update: bool,
     pinned: bool,
     failed: bool,
@@ -73,6 +76,7 @@ fn list(found: &Found, pins: &BTreeSet<String>) -> List {
                 desc: &app.desc,
                 unavailable: app.unavailable(computer),
                 installed: have.is_some(),
+                for_everyone: have.as_ref().is_some_and(|i| i.for_everyone),
                 can_open: have.is_some_and(|i| i.path.is_some()),
                 version,
                 update,
@@ -128,9 +132,8 @@ fn unpin(app: AppHandle, id: &str, pins: State<Pinned>) {
 }
 
 /// Installs one version. Any but the newest is then kept until unpinned.
-/// `progress` gets the bytes so far, then null while the app is put in place.
 #[tauri::command(async)]
-fn install_app(app: AppHandle, id: &str, version: &str, progress: Channel<Option<u64>>, known: State<Known>, pins: State<Pinned>, one: State<Installing>) -> Result<(), String> {
+fn install_app(app: AppHandle, id: &str, version: &str, progress: Channel<Step>, window: tauri::WebviewWindow, known: State<Known>, pins: State<Pinned>, one: State<Installing>) -> Result<Outcome, String> {
     let _one = one.0.try_lock().map_err(|_| "Another install is still running.")?;
     let at = CATALOG.apps.iter().position(|a| a.id == id).ok_or("That app isn't in the list.")?;
     let (wanted, newest) = {
@@ -142,14 +145,26 @@ fn install_app(app: AppHandle, id: &str, version: &str, progress: Channel<Option
     };
     let have = installed::find(&CATALOG.apps).swap_remove(at);
     let folder = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("download");
-    let result = install::install(&CATALOG.apps[at], &wanted, have.as_ref(), &folder, |done| {
-        PLACING.store(done.is_none(), SeqCst);
-        let _ = progress.send(done);
+    let result = install::install(&CATALOG.apps[at], &wanted, have.as_ref(), &folder, handle(&window), |step| {
+        PLACING.store(!matches!(step, Step::Downloading(_)), SeqCst);
+        let _ = progress.send(step);
     });
     PLACING.store(false, SeqCst);
-    result?;
-    pin(&app, &pins, id, !newest);
-    Ok(())
+    let outcome = result?;
+    if outcome == Outcome::Installed {
+        pin(&app, &pins, id, !newest);
+    }
+    Ok(outcome)
+}
+
+#[cfg(windows)]
+fn handle(window: &tauri::WebviewWindow) -> isize {
+    window.hwnd().map_or(0, |h| h.0 as isize)
+}
+
+#[cfg(not(windows))]
+fn handle(_: &tauri::WebviewWindow) -> isize {
+    0
 }
 
 #[derive(Serialize)]

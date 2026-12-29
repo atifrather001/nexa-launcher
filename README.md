@@ -17,7 +17,7 @@ The name is a working title for now.
 - Only downloads from the app's own repository under this GitHub account are used, one at a time.
 - An app that is open is never replaced. The launcher asks you to close it first.
 - **Mac:** the app is taken from the DMG or ZIP and copied to Applications. The old copy is removed only once the new one is in place. If macOS doesn't allow the change, turn on the launcher under System Settings > Privacy & Security > App Management. The apps aren't notarized by Apple. macOS doesn't ask about that for apps the launcher installs, because it only asks for files that a browser downloaded.
-- **Windows:** the app's own setup runs quietly for your user, without administrator rights.
+- **Windows:** the app's own setup runs quietly for your user, without administrator rights. An app that's already installed for everyone on the PC is updated where it is, and Windows asks for an administrator's OK first. If you say no, nothing changes.
 - There are no scripts, and nothing runs in the background after you close the launcher.
 
 ## Run it

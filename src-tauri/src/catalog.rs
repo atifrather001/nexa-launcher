@@ -35,6 +35,10 @@ pub struct Win {
     /// As it appears in Windows' list of installed apps, without the version.
     pub name: String,
     pub file: String,
+    /// Whether its setup can also install for everyone on the PC, with /allusers.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    #[serde(default)]
+    pub everyone: bool,
 }
 
 #[derive(Deserialize, Serialize)]

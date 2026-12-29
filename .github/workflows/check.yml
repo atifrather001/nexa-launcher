@@ -54,6 +54,39 @@ jobs:
           for a in /Applications/Nexa*.app; do echo "$a"; "$a/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$a/Contents/Info.plist")" & sleep 8; done; kill $(jobs -p) || true
           for f in ~/Library/Logs/DiagnosticReports/*.ips; do echo "$f"; head -c 3000 "$f"; done
 
+  everyone:
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [nexacommander, nexaleap, nexanasikh, nexapass, nexapop, nexareel, nexashot]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      INSTALL_ID: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install for everyone, update, go back and update again
+        run: cargo test --manifest-path src-tauri/Cargo.toml everyone_install -- --ignored --nocapture
+      - name: Try it as someone who may not change the PC
+        shell: pwsh
+        run: |
+          $policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+          Get-ItemProperty $policy | Format-List EnableLUA, ConsentPromptBehaviorAdmin, ConsentPromptBehaviorUser
+          # Windows then says no by itself, as there is nobody here to press No.
+          Set-ItemProperty $policy ConsentPromptBehaviorUser 0
+          $password = ConvertTo-SecureString "$(New-Guid)aA1!" -AsPlainText -Force
+          New-LocalUser visitor -Password $password | Out-Null
+          Add-LocalGroupMember -SID S-1-5-32-545 -Member visitor
+          New-Item -ItemType Directory C:\try | Out-Null
+          $test = cargo test --manifest-path src-tauri/Cargo.toml --no-run --message-format json 2>$null | ConvertFrom-Json | Where-Object executable | Select-Object -Last 1
+          Copy-Item $test.executable C:\try\test.exe
+          Get-ChildItem src-tauri/target/debug -Filter *.dll | Copy-Item -Destination C:\try
+          icacls C:\try /grant 'visitor:(OI)(CI)M' | Out-Null
+          $who = New-Object pscredential visitor, $password
+          $p = Start-Process C:\try\test.exe -ArgumentList 'everyone_refused --ignored --nocapture' -Credential $who -WorkingDirectory C:\try -LoadUserProfile -Wait -PassThru -RedirectStandardOutput C:\try\out.txt -RedirectStandardError C:\try\err.txt
+          Get-Content C:\try\out.txt, C:\try\err.txt
+          exit $p.ExitCode
+
   build:
     strategy:
       fail-fast: false
