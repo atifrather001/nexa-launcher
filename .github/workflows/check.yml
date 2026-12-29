@@ -83,6 +83,7 @@ jobs:
           Get-ChildItem src-tauri/target/debug -Filter *.dll | Copy-Item -Destination C:\try
           icacls C:\try /grant 'visitor:(OI)(CI)M' | Out-Null
           $who = New-Object pscredential visitor, $password
+          $env:TEMP = $env:TMP = 'C:\try'
           $p = Start-Process C:\try\test.exe -ArgumentList 'everyone_refused --ignored --nocapture' -Credential $who -WorkingDirectory C:\try -LoadUserProfile -Wait -PassThru -RedirectStandardOutput C:\try\out.txt -RedirectStandardError C:\try\err.txt
           Get-Content C:\try\out.txt, C:\try\err.txt
           exit $p.ExitCode
