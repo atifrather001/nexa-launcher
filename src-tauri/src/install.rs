@@ -269,7 +269,7 @@ fn put_in_place(app: &App, version: &Version, have: Option<&Installed>, file: &P
         // it has changed anything. Then the exit code is negative, and trying again works.
         // As administrator that would bring up Windows' question again, so it isn't done there.
         let mut code = run_setup(app, file, work)?;
-        for _ in 0..2 {
+        for _ in 0..4 {
             if code >= 0 {
                 break;
             }
