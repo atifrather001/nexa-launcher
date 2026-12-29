@@ -1,10 +1,9 @@
-// Clicks through the installed launcher on a throwaway Windows PC, for check.yml.
+// Clicks through the launcher on a throwaway Windows PC, for check.yml.
 import { chromium } from 'playwright-core';
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 
-const [exe] = process.argv.slice(2);
-spawn(exe, { detached: true, stdio: 'ignore', env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9222' } }).unref();
+spawn(process.argv[2], { detached: true, stdio: 'ignore' }).unref();
 let browser;
 for (let i = 0; !browser; i++) {
   await new Promise((r) => setTimeout(r, 1000));
@@ -16,6 +15,8 @@ let bad = 0;
 const ok = (what, right) => { console.log(right ? 'ok  ' : 'FAIL', what); if (!right) bad++; };
 const card = (id) => page.locator(`.app:has(#act-${id})`);
 const shot = async (name) => writeFileSync(`${name}.jpg`, await page.screenshot({ type: 'jpeg', quality: 60 }));
+
+process.on('uncaughtException', async (e) => { console.log(e); await shot('end').catch(() => {}); process.exit(1); });
 
 await page.locator('[data-do=get][data-id=nexapage]').waitFor();
 ok('lists 12 apps', (await page.locator('.grid').first().locator('.app').count()) === 12);

@@ -58,10 +58,9 @@ jobs:
           Start-Process $setup -ArgumentList '/S' -Wait
           $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Nexa Launcher'
           $entry | Format-List DisplayName, DisplayVersion, Publisher, DisplayIcon
-          npm install --no-save --prefix scripts playwright-core
-          node scripts/try_windows.mjs $entry.DisplayIcon.Trim('"')
-          if ($LASTEXITCODE) { exit 1 }
-          foreach ($f in 'screen', 'about') { "PICTURE $f " + [Convert]::ToBase64String([IO.File]::ReadAllBytes("$pwd/$f.jpg")) }
+          Start-Process ($entry.DisplayIcon.Trim('"'))
+          Start-Sleep 20
+          Get-Process nexa-launcher | Format-List Name, Responding, MainWindowTitle
       - name: Install and open the launcher (Mac)
         if: runner.os == 'macOS'
         run: |
@@ -71,3 +70,25 @@ jobs:
           lipo -archs "/Applications/Nexa Launcher.app/Contents/MacOS/"*
           open "/Applications/Nexa Launcher.app"; sleep 20; pgrep -lf "Nexa Launcher"
           screencapture -x -t jpg screen.jpg && sips -Z 1000 -s formatOptions 50 screen.jpg >/dev/null && echo "PICTURE mac $(base64 -i screen.jpg | tr -d '\n')" || true
+
+  clicks:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build it with a door for the test to click through
+        shell: bash
+        run: |
+          node -e "
+            const w = require('./src-tauri/tauri.conf.json').app.windows;
+            w[0].additionalBrowserArgs = '--remote-debugging-port=9222 --remote-allow-origins=*';
+            require('fs').writeFileSync('door.json', JSON.stringify({ app: { windows: w } }));"
+          npx --yes @tauri-apps/cli@2 build --debug --no-bundle --config door.json
+          npm install --no-save --prefix scripts playwright-core
+      - name: Click through it
+        shell: bash
+        run: |
+          node scripts/try_windows.mjs "$PWD/src-tauri/target/debug/nexa-launcher.exe" || BAD=1
+          for f in screen about end; do [ ! -f $f.jpg ] || echo "PICTURE $f $(base64 -w0 $f.jpg)"; done
+          tasklist | grep -iE 'nexa|webview' | head; netstat -ano | grep 9222 || true
+          exit ${BAD:-0}
