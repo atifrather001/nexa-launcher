@@ -14,7 +14,7 @@ function Shot($name) {
 }
 # Presses each of the wanted buttons as it shows up, until the setup ends.
 function Press($setup, $wanted) {
-  $p = Start-Process $setup -PassThru
+  $p = Start-Process $setup -PassThru; $finishes = 0
   for ($i = 0; -not $p.HasExited -and $i -lt 120; $i++) {
     Start-Sleep 1
     $mine = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ProcessIdProperty), $p.Id
@@ -24,6 +24,11 @@ function Press($setup, $wanted) {
         $name = $b.Current.Name -replace '&', ''
         if (-not $b.Current.IsEnabled -or $name -notmatch $wanted) { continue }
         if ($name -match '^(OK|Cancel)$') { Shot 'question' }
+        # Its "Run" box can't work here, where everything runs as administrator. Then go on without it.
+        if ($name -eq 'Finish' -and ++$finishes -eq 5) {
+          $box = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty), ([System.Windows.Automation.ControlType]::CheckBox)
+          foreach ($c in $w.FindAll('Descendants', $box)) { if ($c.Current.Name -match '^Run') { $c.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle(); "     turned off '$($c.Current.Name)'" } }
+        }
         "     pressed '$name'"
         try { $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { "     $_" }
         break
@@ -37,10 +42,11 @@ function Press($setup, $wanted) {
 
 $old = (Get-ChildItem both/debug/bundle/nsis/*0.1.1*-setup.exe).FullName
 $new = (Get-ChildItem both/debug/bundle/nsis/NexaShelf*-setup.exe).FullName
-Start-Process $old -ArgumentList '/S' -Wait
+Press $old '^(Next|Install|Finish)'
 Ok 'Nexa Launcher is installed' ((Entries) -eq 'Nexa Launcher')
 $folder = "$env:LOCALAPPDATA\Nexa Launcher"
-Start-Process "$folder\nexa-launcher.exe"
+Start-Sleep 5
+if (-not (Get-Process nexa-launcher -ErrorAction Ignore)) { 'Its setup did not open it'; Start-Process "$folder\nexa-launcher.exe" }
 node scripts/try_replace.mjs old
 if ($LASTEXITCODE) { $bad++ }
 
@@ -57,8 +63,7 @@ Ok 'the old folder is gone' (-not (Test-Path $folder))
 Ok 'the old one is closed' (-not (Get-Process nexa-launcher -ErrorAction Ignore))
 Ok 'nothing of the old one is left in the registry' (-not (Test-Path 'HKCU:\Software\NexaSecure Cloud and AI Inc.\Nexa Launcher'))
 $open = Get-Process nexashelf -ErrorAction Ignore
-Ok "NexaShelf opened: $($open.MainWindowTitle)" ($open.MainWindowTitle -eq 'NexaShelf')
-if (-not $open) { Start-Process "$env:LOCALAPPDATA\NexaShelf\nexashelf.exe" }
+if (-not $open) { 'Its setup did not open it'; Start-Process "$env:LOCALAPPDATA\NexaShelf\nexashelf.exe" }
 node scripts/try_replace.mjs new
 if ($LASTEXITCODE) { $bad++ }
 
