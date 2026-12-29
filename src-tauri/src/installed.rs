@@ -54,22 +54,23 @@ pub fn app_with(bundle: &str, folder: &std::path::Path) -> Option<PathBuf> {
 pub fn find(apps: &[App]) -> Vec<Option<Installed>> {
     use winreg::{enums::*, RegKey};
     const LIST: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
-    let mut on_pc: Vec<(String, Installed)> = Vec::new();
+    let mut on_pc: Vec<(String, Option<PathBuf>, Installed)> = Vec::new();
     for (root, view) in [(HKEY_CURRENT_USER, KEY_WOW64_64KEY), (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY), (HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY)] {
         let Ok(list) = RegKey::predef(root).open_subkey_with_flags(LIST, KEY_READ | view) else { continue };
         for key in list.enum_keys().flatten() {
             let Ok(entry) = list.open_subkey_with_flags(&key, KEY_READ | view) else { continue };
             let text = |name: &str| entry.get_value::<String, _>(name).ok();
             let Some(name) = text("DisplayName") else { continue };
-            let path = text("DisplayIcon").map(|i| icon_program(&i)).filter(|p| p.is_file());
-            on_pc.push((name, Installed { version: known(text("DisplayVersion")), path, for_everyone: root == HKEY_LOCAL_MACHINE }));
+            let icon = text("DisplayIcon").map(|i| icon_file(&i));
+            on_pc.push((name, icon, Installed { version: known(text("DisplayVersion")), path: None, for_everyone: root == HKEY_LOCAL_MACHINE }));
         }
     }
     apps.iter()
         .map(|a| {
             let win = a.win.as_ref()?;
-            let at = on_pc.iter().position(|(name, _)| is_entry(name, &win.name))?;
-            Some(on_pc.swap_remove(at).1)
+            let at = on_pc.iter().position(|(name, _, _)| is_entry(name, &win.name))?;
+            let (_, icon, found) = on_pc.swap_remove(at);
+            Some(Installed { path: icon.map(|i| program(i, &win.name)).filter(|p| p.is_file()), ..found })
         })
         .collect()
 }
@@ -92,12 +93,23 @@ fn is_entry(entry: &str, name: &str) -> bool {
     entry.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.strip_prefix(' ').is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())))
 }
 
-/// DisplayIcon is a program, sometimes in quotes and with ",0" after it.
+/// DisplayIcon is a file, sometimes in quotes and with ",0" after it.
 #[cfg(any(windows, test))]
-fn icon_program(icon: &str) -> PathBuf {
+fn icon_file(icon: &str) -> PathBuf {
     let icon = icon.trim();
     let icon = icon.rsplit_once(',').filter(|(_, n)| n.trim().parse::<i32>().is_ok()).map_or(icon, |(path, _)| path);
     PathBuf::from(icon.trim().trim_matches('"'))
+}
+
+/// The icon is usually the program itself. Where it's a picture, as for NexaReel,
+/// the program is beside it and has the app's name.
+#[cfg(any(windows, test))]
+fn program(icon: PathBuf, name: &str) -> PathBuf {
+    if icon.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        icon
+    } else {
+        icon.with_file_name(format!("{name}.exe"))
+    }
 }
 
 #[cfg(test)]
@@ -110,8 +122,14 @@ mod tests {
         assert!(is_entry("NexaJot by NexaSecureAI", "NexaJot by NexaSecureAI"));
         assert!(!is_entry("NexaPass Helper", "NexaPass"));
         assert!(!is_entry("NexaPassport 2", "NexaPass"));
-        assert_eq!(icon_program(r#""C:\A, B\App.exe",0"#), PathBuf::from(r"C:\A, B\App.exe"));
-        assert_eq!(icon_program(r"C:\A\App.exe"), PathBuf::from(r"C:\A\App.exe"));
+        assert_eq!(icon_file(r#""C:\A, B\App.exe",0"#), PathBuf::from(r"C:\A, B\App.exe"));
+        assert_eq!(icon_file(r"C:\A\App.exe"), PathBuf::from(r"C:\A\App.exe"));
+    }
+
+    #[test]
+    fn a_picture_is_not_the_program() {
+        assert_eq!(program(PathBuf::from("a/uninstallerIcon.ico"), "NexaReel"), PathBuf::from("a/NexaReel.exe"));
+        assert_eq!(program(PathBuf::from("a/jotly-desktop.exe"), "NexaJot"), PathBuf::from("a/jotly-desktop.exe"));
     }
 
     #[test]

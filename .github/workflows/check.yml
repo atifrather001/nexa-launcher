@@ -23,6 +23,11 @@ jobs:
           - { os: windows-latest, app: nexapass, rounds: 3 }
           - { os: windows-latest, app: nexareel }
           - { os: windows-latest, app: nexanasikh }
+          - { os: windows-latest, app: nexacommander }
+          - { os: windows-latest, app: nexadub }
+          - { os: windows-latest, app: nexaleap }
+          - { os: windows-latest, app: nexapop }
+          - { os: windows-latest, app: nexashot }
           - { os: macos-15-intel, app: nexajot }
           - { os: macos-15-intel, app: nexapass }
     runs-on: ${{ matrix.os }}
