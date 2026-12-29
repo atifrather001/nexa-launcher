@@ -325,8 +325,9 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
-    /// Installs a real app on this computer, the version before the newest and
-    /// then the newest: INSTALL_ID=nexapage cargo test real_install -- --ignored --nocapture
+    /// Installs a real app on this computer: the version before the newest, then
+    /// the newest, then back again. It also opens the app and tries to replace it.
+    /// INSTALL_ID=nexapage cargo test real_install -- --ignored --nocapture
     #[test]
     #[ignore]
     #[cfg(any(target_os = "macos", windows))]
@@ -336,12 +337,31 @@ mod tests {
         assert!(find().is_none(), "{} is already installed here, and this test would replace it", app.name);
         let found = releases::check(crate::catalog::Computer::this(), Default::default()).unwrap();
         let versions = &found.apps[&app.id];
-        for v in versions.iter().take(2).rev() {
-            install(app, v, find().as_ref(), &temp("install"), |_| ()).unwrap();
+        let (new, old) = (&versions[0], versions.get(1).unwrap_or(&versions[0]));
+        let install = |v: &Version| install(app, v, find().as_ref(), &temp("install"), |_| ());
+        for v in [old, new, old] {
+            install(v).unwrap();
             let now = find().unwrap();
             println!("{} {:?} {:?}", app.name, now.version, now.path);
-            assert!(now.path.is_some_and(|p| p.exists()));
             assert_eq!(now.version.as_deref(), Some(v.version.as_str()));
+            assert!(now.path.is_some_and(|p| p.exists()));
         }
+
+        let mut bad = new.clone();
+        bad.digest = Some(format!("sha256:{}", "0".repeat(64)));
+        assert!(install(&bad).unwrap_err().contains("doesn't match"));
+        assert_eq!(find().unwrap().version.as_deref(), Some(old.version.as_str()));
+
+        let path = find().unwrap().path.unwrap();
+        let mut opened = if cfg!(windows) { Command::new(&path) } else { Command::new("/usr/bin/open") };
+        if !cfg!(windows) {
+            opened.arg(&path);
+        }
+        let mut opened = opened.spawn().unwrap();
+        std::thread::sleep(Duration::from_secs(12));
+        assert!(is_running(&path), "{} didn't stay open", app.name);
+        assert!(install(new).unwrap_err().contains("is open"));
+        println!("{} opens, and isn't replaced while it's open", app.name);
+        let _ = opened.kill();
     }
 }

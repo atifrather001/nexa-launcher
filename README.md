@@ -30,7 +30,7 @@ cargo test
 cargo run
 ```
 
-The **Check** workflow also installs real releases on throwaway Mac and Windows machines.
+The **Check** workflow also installs real releases on throwaway Mac and Windows machines, and makes the Windows installer.
 
 To build an installer, run `npx @tauri-apps/cli@2 build` in this folder. Mac releases are built on a NexaSecure Mac.
 

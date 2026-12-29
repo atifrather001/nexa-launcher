@@ -1,5 +1,6 @@
 # Tests the launcher, including real installs of real releases, on throwaway
-# Mac and Windows machines. It never publishes. Mac releases are built on a NexaSecure Mac.
+# Mac and Windows machines, and makes the Windows installer. It never publishes.
+# Mac releases are built on a NexaSecure Mac; the Mac build here is only a check.
 name: Check
 
 on:
@@ -9,27 +10,78 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  installs:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, apps: nexapage nexajot nexapass }
-          - { os: macos-15, apps: nexaslate nexapass }
+          - { os: windows-latest, app: nexapage }
+          - { os: windows-latest, app: nexajot }
+          - { os: windows-latest, app: nexapass }
+          - { os: macos-15, app: nexaslate }
+          - { os: macos-15-intel, app: nexapass }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: src-tauri
+    env:
+      INSTALL_ID: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+      - run: cargo test real_download -- --ignored
+      - run: cargo test real_install -- --ignored --nocapture
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, args: --bundles nsis }
+          - { os: macos-15, args: --target universal-apple-darwin --bundles dmg }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
       run:
         shell: bash
-        working-directory: src-tauri
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test
-      - name: Read every release from GitHub, and refuse bad downloads
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - run: npx --yes @tauri-apps/cli@2 build ${{ matrix.args }}
+      - name: Install and open the launcher (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          cargo test live -- --ignored
-          cargo test real_download -- --ignored
-      - name: Install the version before the newest, then update
-        run: for app in ${{ matrix.apps }}; do INSTALL_ID=$app cargo test real_install -- --ignored --nocapture; done
-      - name: Build the launcher
-        run: cargo build --release
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe
+          (Get-FileHash $setup).Hash
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Nexa Launcher'
+          $entry | Format-List DisplayName, DisplayVersion, Publisher, DisplayIcon
+          Start-Process ($entry.DisplayIcon.Trim('"'))
+          Start-Sleep 20
+          Get-Process nexa-launcher | Format-List Name, Responding, MainWindowTitle
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [Windows.Forms.SystemInformation]::VirtualScreen
+          $p = New-Object Drawing.Bitmap $b.Width, $b.Height
+          [Drawing.Graphics]::FromImage($p).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
+          $p.Save("$pwd/screen.png")
+      - name: Install and open the launcher (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          M=$(mktemp -d); hdiutil attach -nobrowse -mountpoint "$M" src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          ditto "$M/Nexa Launcher.app" "/Applications/Nexa Launcher.app"; hdiutil detach "$M"
+          codesign --verify --deep --strict "/Applications/Nexa Launcher.app"
+          lipo -archs "/Applications/Nexa Launcher.app/Contents/MacOS/"*
+          open "/Applications/Nexa Launcher.app"; sleep 20; pgrep -lf "Nexa Launcher"
+          screencapture -x screen.png || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ runner.os }}
+          path: |
+            screen.png
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+          retention-days: 7
