@@ -2,7 +2,7 @@
 
 One window for all the Nexa apps on Mac and Windows. It shows which ones you have, opens them, and tells you when a newer version is out.
 
-The name and icon are placeholders for now.
+The name is a working title for now.
 
 ## What works
 
@@ -29,7 +29,7 @@ To build an installer, run `npx @tauri-apps/cli@2 build` in this folder. Mac rel
 
 Edit `src-tauri/catalog.json` and put its icon in `ui/img/<id>.webp`. In a download's name, `*` stands for the version.
 
-To change the launcher's name, edit `productName` and the window title in `src-tauri/tauri.conf.json`. To change its icon, replace `icon.svg` and the `logo` symbol in `ui/index.html`, then make the icon files with `npx @tauri-apps/cli@2 icon`.
+To change the launcher's name, edit `productName` and the window title in `src-tauri/tauri.conf.json`. To change its icon, replace `icon.png` and `ui/img/launcher.webp`, then make the icon files with `npx @tauri-apps/cli@2 icon icon.png`.
 
 ## License
 

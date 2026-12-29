@@ -85,7 +85,7 @@ function versions(a) {
 }
 function about() {
   const details = `${info.name}  ${info.version}\nSystem  ${info.system}\nTauri  ${info.tauri}\nWeb view  ${info.webview}`;
-  show(`<svg class="ic" aria-hidden="true"><use href="#logo"/></svg><h2>${esc(info.name)}</h2><p>Version ${esc(info.version)}</p>
+  show(`<img class="ic" src="img/launcher.webp" alt=""><h2>${esc(info.name)}</h2><p>Version ${esc(info.version)}</p>
 <button class="go" id="self">Check for Updates</button><p id="selfsays" role="status"></p>
 <p class="by">An App by NexaSecure Cloud and AI</p>
 <p>Shows all your Nexa apps in one window, opens them, and tells you when a newer version is out. For Mac and Windows.</p>

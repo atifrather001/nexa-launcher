@@ -15,7 +15,7 @@ button:disabled{opacity:.55;cursor:default}
 .head{position:sticky;top:0;z-index:1;background:var(--win)}
 .top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:18px clamp(14px,2.4vw,28px)}
 .brand{display:flex;gap:14px;align-items:center;flex:1 1 230px}
-.brand svg{width:52px;height:52px;flex:none}
+.brand img{width:52px;height:52px;flex:none}
 .brand h1{font-size:clamp(22px,3vw,28px)}
 .brand p{margin:2px 0 0;color:var(--dim);font-size:14px}
 .icon{width:44px;padding:0;display:grid;place-items:center}.icon svg{width:22px;height:22px}
@@ -56,7 +56,7 @@ dialog h2{font-size:22px;margin-bottom:6px}
 .row{display:flex;align-items:center;gap:12px;justify-content:space-between;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap}
 .row span{flex:1 1 180px}.row small{display:block;color:var(--dim);font-size:14px}
 .btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
-.about{text-align:center}.about svg.ic{width:84px;height:84px}.about .btns{justify-content:center}
+.about{text-align:center}.about img.ic{width:84px;height:84px}.about .btns{justify-content:center}
 .about pre{font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;text-align:start;background:#0a1029;border-radius:10px;padding:12px;margin:16px 0 8px;white-space:pre-wrap}
 .about .co{background:#fff;border-radius:12px;padding:14px;margin:14px 0}.about .co img{max-width:240px;width:100%;display:block;margin:auto}
 .about small{color:var(--dim);font-size:13px;display:block}
