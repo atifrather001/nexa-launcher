@@ -1,20 +1,37 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod catalog;
+mod install;
 mod installed;
 mod releases;
 
 use catalog::{Computer, CATALOG};
 use releases::{Found, Version};
 use serde::Serialize;
-use std::{path::PathBuf, sync::Mutex};
-use tauri::{AppHandle, Manager, State};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Mutex,
+    },
+};
+use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 /// The launcher's own repository, for Check for Updates and the About buttons.
 const REPO: &str = "nexa-launcher";
 
 struct Known(Mutex<Found>);
+
+/// Apps that were put back to an older version, and stay on it.
+struct Pinned(Mutex<BTreeSet<String>>);
+
+/// Held by the one install that may run at a time.
+struct Installing(Mutex<()>);
+
+/// Whether an app is being put in place right now, when quitting could break it.
+static PLACING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Serialize)]
 struct Row {
@@ -26,6 +43,7 @@ struct Row {
     version: Option<String>,
     can_open: bool,
     update: bool,
+    pinned: bool,
     failed: bool,
     versions: Vec<Version>,
 }
@@ -38,7 +56,7 @@ struct List {
     games: &'static [catalog::Game],
 }
 
-fn list(found: &Found) -> List {
+fn list(found: &Found, pins: &BTreeSet<String>) -> List {
     let computer = Computer::this();
     let apps = CATALOG
         .apps
@@ -47,7 +65,8 @@ fn list(found: &Found) -> List {
         .map(|(app, have)| {
             let versions = if app.file(computer).is_some() { found.apps.get(&app.id).cloned().unwrap_or_default() } else { vec![] };
             let version = have.as_ref().and_then(|i| i.version.clone());
-            let update = matches!((&version, versions.first()), (Some(v), Some(new)) if releases::compare(&new.version, v).is_gt());
+            let pinned = have.is_some() && pins.contains(&app.id);
+            let update = !pinned && matches!((&version, versions.first()), (Some(v), Some(new)) if releases::compare(&new.version, v).is_gt());
             Row {
                 id: &app.id,
                 name: &app.name,
@@ -57,6 +76,7 @@ fn list(found: &Found) -> List {
                 can_open: have.is_some_and(|i| i.path.is_some()),
                 version,
                 update,
+                pinned,
                 failed: found.failed.contains(&app.id),
                 versions,
             }
@@ -71,21 +91,65 @@ fn kept(app: &AppHandle) -> Option<PathBuf> {
 
 /// What is known already, without asking GitHub.
 #[tauri::command(async)]
-fn show(known: State<Known>) -> List {
-    list(&known.0.lock().unwrap())
+fn show(known: State<Known>, pins: State<Pinned>) -> List {
+    list(&known.0.lock().unwrap(), &pins.0.lock().unwrap())
 }
 
 /// Asks GitHub for the newest versions.
 #[tauri::command(async)]
-fn check(app: AppHandle, known: State<Known>) -> Result<List, String> {
+fn check(app: AppHandle, known: State<Known>, pins: State<Pinned>) -> Result<List, String> {
     let before = known.0.lock().unwrap().clone();
     let found = releases::check(Computer::this(), before)?;
     if let Some(file) = kept(&app) {
         releases::save(&file, &found);
     }
-    let result = list(&found);
+    let result = list(&found, &pins.0.lock().unwrap());
     *known.0.lock().unwrap() = found;
     Ok(result)
+}
+
+fn pins_file(app: &AppHandle) -> Option<PathBuf> {
+    Some(app.path().app_data_dir().ok()?.join("pinned.json"))
+}
+
+fn pin(app: &AppHandle, pins: &Pinned, id: &str, stay: bool) {
+    let mut pins = pins.0.lock().unwrap();
+    let changed = if stay { pins.insert(id.into()) } else { pins.remove(id) };
+    if let Some(file) = pins_file(app).filter(|_| changed) {
+        let _ = file.parent().map(std::fs::create_dir_all);
+        let _ = serde_json::to_vec(&*pins).map(|b| std::fs::write(file, b));
+    }
+}
+
+/// Lets an app that stayed on an older version get updates again.
+#[tauri::command(async)]
+fn unpin(app: AppHandle, id: &str, pins: State<Pinned>) {
+    pin(&app, &pins, id, false);
+}
+
+/// Installs one version. Any but the newest is then kept until unpinned.
+/// `progress` gets the bytes so far, then null while the app is put in place.
+#[tauri::command(async)]
+fn install_app(app: AppHandle, id: &str, version: &str, progress: Channel<Option<u64>>, known: State<Known>, pins: State<Pinned>, one: State<Installing>) -> Result<(), String> {
+    let _one = one.0.try_lock().map_err(|_| "Another install is still running.")?;
+    let at = CATALOG.apps.iter().position(|a| a.id == id).ok_or("That app isn't in the list.")?;
+    let (wanted, newest) = {
+        let found = known.0.lock().unwrap();
+        let versions = found.apps.get(id).ok_or("That version isn't in the list any more.")?;
+        let wanted = versions.iter().find(|v| v.version == version).cloned().ok_or("That version isn't in the list any more.")?;
+        let newest = versions.first() == Some(&wanted);
+        (wanted, newest)
+    };
+    let have = installed::find(&CATALOG.apps).swap_remove(at);
+    let folder = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("download");
+    let result = install::install(&CATALOG.apps[at], &wanted, have.as_ref(), &folder, |done| {
+        PLACING.store(done.is_none(), SeqCst);
+        let _ = progress.send(done);
+    });
+    PLACING.store(false, SeqCst);
+    result?;
+    pin(&app, &pins, id, !newest);
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -161,11 +225,30 @@ fn main() {
         .setup(|app| {
             let found = kept(app.handle()).map(|f| releases::load(&f)).unwrap_or_default();
             app.manage(Known(Mutex::new(found)));
+            let pins = pins_file(app.handle()).and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok());
+            app.manage(Pinned(Mutex::new(pins.unwrap_or_default())));
+            app.manage(Installing(Mutex::new(())));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![show, check, check_launcher, open_app, open_page, about])
-        .run(tauri::generate_context!())
-        .expect("the launcher couldn't start");
+        .invoke_handler(tauri::generate_handler![show, check, check_launcher, open_app, open_page, about, install_app, unpin])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if PLACING.load(SeqCst) {
+                    api.prevent_close();
+                    let _ = window.emit("wait", ());
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("the launcher couldn't start")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if PLACING.load(SeqCst) {
+                    api.prevent_exit();
+                    let _ = app.emit("wait", ());
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -182,7 +265,7 @@ mod tests {
             assert_eq!(found.apps.values().filter(|v| !v.is_empty()).count(), count);
             if let Ok(folder) = std::env::var("LIVE_LISTS") {
                 std::env::set_var("LAUNCHER_AS", ["mac-arm", "mac-intel", "windows"][computer as usize]);
-                std::fs::write(format!("{folder}/list-{}.json", computer as usize), serde_json::to_vec(&list(&found)).unwrap()).unwrap();
+                std::fs::write(format!("{folder}/list-{}.json", computer as usize), serde_json::to_vec(&list(&found, &BTreeSet::new())).unwrap()).unwrap();
             }
             assert!(found.apps.values().flatten().all(|v| v.digest.as_ref().is_some_and(|d| d.starts_with("sha256:"))));
         }

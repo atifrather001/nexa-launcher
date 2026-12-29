@@ -1,0 +1,35 @@
+# Tests the launcher, including real installs of real releases, on throwaway
+# Mac and Windows machines. It never publishes. Mac releases are built on a NexaSecure Mac.
+name: Check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, apps: nexapage nexajot nexapass }
+          - { os: macos-15, apps: nexaslate nexapass }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+      - name: Read every release from GitHub, and refuse bad downloads
+        run: |
+          cargo test live -- --ignored
+          cargo test real_download -- --ignored
+      - name: Install the version before the newest, then update
+        run: for app in ${{ matrix.apps }}; do INSTALL_ID=$app cargo test real_install -- --ignored --nocapture; done
+      - name: Build the launcher
+        run: cargo build --release

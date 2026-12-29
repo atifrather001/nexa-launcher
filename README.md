@@ -9,9 +9,16 @@ The name is a working title for now.
 - The list of 12 desktop apps and 3 browser games, with search, tabs, and a grid or table view.
 - It finds the apps already installed on this computer and their versions. This only reads.
 - **Check for Updates** asks GitHub for each app's published releases. It also looks by itself every 6 hours, unless you change that in Settings.
-- **Get** and **Versions** open the app's release page on GitHub.
+- **Install**, **Update** and **Update All**. Each file is checked against the SHA-256 checksum GitHub has for it before it is used.
+- **Versions** lists every release. Going back to an older one keeps the app on it until you allow updates again.
 
-Installing and updating from inside the launcher comes next.
+## How installing works
+
+- Only downloads from the app's own repository under this GitHub account are used, one at a time.
+- An app that is open is never replaced. The launcher asks you to close it first.
+- **Mac:** the app is taken from the DMG or ZIP, its seal is checked, and it is copied to Applications. The old copy is removed only once the new one is in place. If macOS doesn't allow the change, turn on the launcher under System Settings > Privacy & Security > App Management. The apps aren't notarized by Apple. macOS doesn't ask about that for apps the launcher installs, because it only asks for files that a browser downloaded.
+- **Windows:** the app's own setup runs quietly for your user, without administrator rights.
+- There are no scripts, and nothing runs in the background after you close the launcher.
 
 ## Run it
 
@@ -22,6 +29,8 @@ cd src-tauri
 cargo test
 cargo run
 ```
+
+The **Check** workflow also installs real releases on throwaway Mac and Windows machines.
 
 To build an installer, run `npx @tauri-apps/cli@2 build` in this folder. Mac releases are built on a NexaSecure Mac.
 

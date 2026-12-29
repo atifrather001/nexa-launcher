@@ -1,9 +1,11 @@
-const { invoke } = window.__TAURI__.core;
+const { invoke, Channel } = window.__TAURI__.core;
 const $ = (s) => document.querySelector(s), dlg = $('#dlg');
 const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const icon = (n) => `<svg aria-hidden="true"><use href="#${n}"/></svg>`;
 
 let info = {}, data = { checked: 0, apps: [], games: [] }, tab = 'all', query = '', checking = false, problem = '';
+const jobs = {}, errors = {}, queue = []; // by app id; queue holds [id, version]
+let running = false;
 const SET = { every: '6', games: true, off: true, table: false };
 try { Object.assign(SET, JSON.parse(localStorage.settings)); } catch {}
 const keep = () => { localStorage.settings = JSON.stringify(SET); };
@@ -16,6 +18,7 @@ const TABS = { all: ['All', () => true], inst: ['Installed', (a) => a.installed]
 function state(a) {
   const n = newest(a);
   if (a.installed) {
+    if (a.pinned) return `Staying on ${esc(a.version ?? 'this version')}`;
     if (!a.version) return `Installed, version unknown${n ? `. Newest is ${esc(n.version)}` : ''}`;
     if (a.update) return `${esc(a.version)} installed, <span class="new">${esc(n.version)} is out</span>`;
     return n ? `<span class="good">${esc(a.version)}, up to date</span>` : `${esc(a.version)} installed`;
@@ -23,16 +26,18 @@ function state(a) {
   if (a.unavailable) return '';
   return n ? `Version ${esc(n.version)}, ${size(n.size)}` : checking ? 'Checking…' : a.failed ? 'Couldn’t check this one' : data.checked ? 'No download yet' : 'Not checked yet';
 }
+const working = (j) => `<div class="prog"><progress ${j.part == null ? '' : `value="${j.part}"`} aria-label="Progress"></progress>${esc(j.text)}</div>`;
 function buttons(a) {
+  if (jobs[a.id]) return working(jobs[a.id]);
   const b = (cls, act, text, label) => `<button class="${cls}" data-do="${act}" data-id="${a.id}" aria-label="${label} ${esc(a.name)}">${text}</button>`;
   const more = a.versions.length ? b('plain', 'versions', 'Versions', 'See the versions of') : '';
   const open = a.can_open ? b('ghost', 'open', 'Open', 'Open') : '';
   if (a.unavailable && !a.installed) return `<p class="why">${esc(a.unavailable)}</p>`;
-  if (a.update) return b('up', 'get', 'Get Update', 'Get the update for') + open + more;
+  if (a.update) return b('up', 'get', 'Update', 'Update') + open + more;
   if (a.installed) return open + more || '<p class="why">Open it from the Start menu</p>';
-  return newest(a) ? b('go', 'get', 'Get', 'Get') + more : '';
+  return newest(a) ? b('go', 'get', 'Install', 'Install') + more : '';
 }
-const card = (a, v, act) => `<article class="app ${a.unavailable && !a.installed ? 'off' : ''}"><img src="img/${a.id}.webp" alt=""><h3>${esc(a.name)}</h3><div class="v">${v}</div><p class="d">${esc(a.desc)}</p><div class="act">${act}</div></article>`;
+const card = (a, v, act) => `<article class="app ${a.unavailable && !a.installed ? 'off' : ''}"><img src="img/${a.id}.webp" alt=""><h3>${esc(a.name)}</h3><div class="v">${v}</div><p class="d">${esc(a.desc)}</p><div class="act" id="act-${a.id}">${act}</div>${errors[a.id] ? `<p class="err" role="alert">${esc(errors[a.id])}</p>` : ''}</article>`;
 
 function draw() {
   const f = document.activeElement?.dataset, key = f?.do && `[data-do="${f.do}"][data-id="${f.id}"]`;
@@ -50,7 +55,7 @@ function draw() {
     : updates.length ? `<b>${updates.length} ${updates.length > 1 ? 'updates are' : 'update is'} ready:</b> ${updates.map((a) => esc(a.name)).join(', ')}.${missed}`
     : checking ? 'Checking for updates…'
     : !data.checked ? 'Press Check for Updates to see the newest versions.'
-    : `<b>${!known ? 'None of your Nexa apps are installed here yet.' : failed.length ? 'No updates found.' : 'Everything you have is up to date.'}</b>${missed} ${last}`}</p>`;
+    : `<b>${!known ? 'None of your Nexa apps are installed here yet.' : failed.length ? 'No updates found.' : 'Everything you have is up to date.'}</b>${missed} ${last}`}</p>${updates.length ? `<button class="up" data-do="all" ${updates.every((a) => jobs[a.id]) ? 'disabled' : ''}>Update All</button>` : ''}`;
 
   const q = query.trim().toLowerCase(), hit = (a) => !q || `${a.name} ${a.desc}`.toLowerCase().includes(q);
   const runs = (a) => a.installed || !a.unavailable;
@@ -81,14 +86,54 @@ function show(html, cls = '') {
 const X = '<button class="ghost" data-do="close">Close</button>';
 
 function versions(a) {
-  show(`<div class="hd"><h2>${esc(a.name)} versions</h2>${X}</div>${a.versions.map((v, i) => `<div class="row"><span><b>${esc(v.version)}</b>${i ? '' : ' (newest)'}<small>${v.date ? `${date(v.date)}, ` : ''}${size(v.size)}</small></span>${v.version === a.version ? '<span class="good">Installed</span>' : ''}<button class="ghost" data-do="get" data-id="${a.id}" data-v="${esc(v.version)}" aria-label="See ${esc(a.name)} ${esc(v.version)} on GitHub">On GitHub</button></div>`).join('')}`);
+  const at = a.versions.findIndex((v) => v.version === a.version);
+  const button = (v, i) => {
+    if (v.version === a.version) return '<span class="good">Installed</span>';
+    const text = !a.installed ? 'Install' : at >= 0 && i > at ? 'Go back to this' : a.version ? 'Update to this' : 'Install this';
+    return `<button class="ghost" data-do="${text === 'Go back to this' ? 'back' : 'get'}" data-id="${a.id}" data-v="${esc(v.version)}" aria-label="${text}: ${esc(a.name)} ${esc(v.version)}">${text}</button>`;
+  };
+  show(`<div class="hd"><h2>${esc(a.name)} versions</h2>${X}</div>
+${a.pinned ? `<div class="row"><span>Staying on ${esc(a.version ?? 'this version')}. Updates are off for this app.</span><button class="go" data-do="unpin" data-id="${a.id}">Allow updates</button></div>` : ''}
+${a.versions.map((v, i) => `<div class="row"><span><b>${esc(v.version)}</b>${i ? '' : ' (newest)'}<small>${v.date ? `${date(v.date)}, ` : ''}${size(v.size)}</small></span>${jobs[a.id] ? '' : button(v, i)}</div>`).join('')}
+<div class="btns"><button class="plain" data-do="github" data-id="${a.id}">See the releases on GitHub</button></div>`);
 }
+function goBack(a, version) {
+  show(`<div class="hd"><h2>Go back to ${esc(a.name)} ${esc(version)}?</h2></div>
+<div class="warn">An older version may not open work you saved with ${esc(a.version)}. Make a backup first.</div>
+<p>${esc(a.name)} then stays on ${esc(version)} and gets no updates until you allow them again.</p>
+<div class="btns"><button class="up" data-do="get" data-id="${a.id}" data-v="${esc(version)}">Go back to ${esc(version)}</button><button class="ghost" data-do="close">Keep ${esc(a.version)}</button></div>`);
+}
+
+function add(a, version) {
+  if (jobs[a.id]) return;
+  delete errors[a.id];
+  jobs[a.id] = { text: 'Waiting its turn', part: 0 };
+  queue.push([a.id, version]);
+  draw(); next();
+}
+async function next() {
+  if (running || !queue.length) return;
+  running = true;
+  const [id, version] = queue.shift(), a = data.apps.find((x) => x.id === id), total = a.versions.find((v) => v.version === version).size;
+  const step = (text, part) => { jobs[id] = { text, part }; const e = $(`#act-${id}`); if (e) e.innerHTML = working(jobs[id]); };
+  const progress = new Channel();
+  progress.onmessage = (done) => { if (jobs[id]) step(...(done == null ? ['Installing'] : [`Downloading ${(done / 1e6).toFixed(1)} of ${size(total)}`, done / total])); };
+  step('Starting the download', 0);
+  try {
+    await invoke('install_app', { id, version, progress });
+    say(`${a.name} ${version} is installed.`);
+  } catch (e) { errors[id] = typeof e === 'string' ? e : 'Something went wrong. Please try again.'; }
+  delete jobs[id];
+  try { data = await invoke('show'); } catch {}
+  running = false; draw(); next();
+}
+
 function about() {
   const details = `${info.name}  ${info.version}\nSystem  ${info.system}\nTauri  ${info.tauri}\nWeb view  ${info.webview}`;
   show(`<img class="ic" src="img/launcher.webp" alt=""><h2>${esc(info.name)}</h2><p>Version ${esc(info.version)}</p>
 <button class="go" id="self">Check for Updates</button><p id="selfsays" role="status"></p>
 <p class="by">An App by NexaSecure Cloud and AI</p>
-<p>Shows all your Nexa apps in one window, opens them, and tells you when a newer version is out. For Mac and Windows.</p>
+<p>Installs, opens and updates all your Nexa apps from one window, on Mac and Windows.</p>
 <div class="btns"><button class="ghost" data-do="page" data-id="github">GitHub</button><button class="ghost" data-do="page" data-id="issue">Report issue</button><button class="ghost" id="lic">License</button></div>
 <pre>${esc(details)}</pre><button class="plain" id="copy">Copy details</button>
 <div class="co"><img src="img/company.webp" alt="NexaSecureAI: Intelligence, Innovation, Impact"></div>
@@ -114,7 +159,7 @@ async function checkSelf() {
 function settings() {
   const box = (k, t, d) => `<label class="row" for="s-${k}"><span>${t}<small>${d}</small></span><input type="checkbox" id="s-${k}" ${SET[k] ? 'checked' : ''}></label>`;
   show(`<div class="hd"><h2>Settings</h2>${X}</div>
-<div class="row"><span><label for="s-every">Look for updates</label><small>It only looks. Nothing is downloaded or installed.</small></span><select id="s-every">${[['6', 'Every 6 hours'], ['24', 'Once a day'], ['0', 'Only when I ask']].map(([v, t]) => `<option value="${v}" ${SET.every === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+<div class="row"><span><label for="s-every">Look for updates</label><small>It only looks. Nothing is installed until you say so.</small></span><select id="s-every">${[['6', 'Every 6 hours'], ['24', 'Once a day'], ['0', 'Only when I ask']].map(([v, t]) => `<option value="${v}" ${SET.every === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
 ${box('table', 'Show apps as a table', 'One app to a line')}${box('games', 'Show browser games', 'They open in your browser')}${box('off', 'Show apps that can’t run here', 'They appear greyed out at the end')}`);
   for (const k of ['table', 'games', 'off']) $(`#s-${k}`).onchange = (e) => { SET[k] = e.target.checked; keep(); draw(); };
   $('#s-every').onchange = (e) => { SET.every = e.target.value; keep(); due(); };
@@ -143,7 +188,11 @@ document.addEventListener('click', (e) => {
   const { do: act, id, v } = b.dataset, a = data.apps.find((x) => x.id === id);
   ({
     tab() { tab = id; draw(); },
-    get() { page('version', { id, version: v ?? newest(a).version }); },
+    get() { dlg.close(); add(a, v ?? newest(a).version); },
+    all() { data.apps.filter((x) => x.update).forEach((x) => add(x, newest(x).version)); },
+    back() { goBack(a, v); },
+    unpin() { invoke('unpin', { id }).then(() => invoke('show')).then((d) => { data = d; dlg.close(); draw(); }).catch(tell); },
+    github() { page('version', { id, version: newest(a).version }); },
     versions() { versions(a); },
     open() { invoke('open_app', { id }).catch(tell); },
     play() { page('game', { id }); },
@@ -156,6 +205,7 @@ $('#abt').onclick = about;
 $('#set').onclick = settings;
 $('#vw').onclick = () => { SET.table = !SET.table; keep(); draw(); };
 $('#q').oninput = (e) => { query = e.target.value; draw(); };
+window.__TAURI__.event.listen('wait', () => say('An app is being put in place. You can close the launcher in a moment.'));
 // Apps can be installed or removed while the window is in the background.
 addEventListener('focus', async () => { if (!checking) { data = await invoke('show'); draw(); } });
 

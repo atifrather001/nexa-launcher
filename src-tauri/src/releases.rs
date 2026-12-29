@@ -14,6 +14,9 @@ pub struct Version {
     /// "sha256:…", as GitHub worked it out when the file was uploaded.
     pub digest: Option<String>,
     pub page: String,
+    /// Where to download it.
+    #[serde(default)]
+    pub url: String,
 }
 
 /// By app id. `when` is in seconds since 1970, or 0 if it was never checked.
@@ -41,17 +44,28 @@ struct Asset {
     name: String,
     size: u64,
     digest: Option<String>,
+    browser_download_url: String,
 }
 
-static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(20)))
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| agent(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20)))));
+
+fn agent(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> ureq::Agent {
+    config
         .https_only(true)
         .user_agent(concat!("nexa-launcher/", env!("CARGO_PKG_VERSION")))
         .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .build()
         .into()
-});
+}
+
+/// Starts a download.
+pub fn open(url: &str) -> Result<impl std::io::Read, ureq::Error> {
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_recv_body(Some(Duration::from_secs(3600)));
+    Ok(agent(config).get(url).call()?.into_body().into_reader())
+}
 
 fn get(repo: &str) -> Result<Vec<Release>, String> {
     let url = format!("https://api.github.com/repos/{}/{repo}/releases?per_page=50", CATALOG.owner);
@@ -76,6 +90,7 @@ fn versions(releases: Vec<Release>, file: &str) -> Vec<Version> {
                 file: asset.name,
                 digest: asset.digest,
                 page: r.html_url,
+                url: asset.browser_download_url,
             })
         })
         .collect();
@@ -158,10 +173,10 @@ mod tests {
     #[test]
     fn keeps_only_what_fits_this_computer() {
         let json = r#"[
-          {"tag_name":"v1.9.0","html_url":"p1","draft":false,"prerelease":false,"published_at":"2026-12-01T00:00:00Z","assets":[{"name":"Snapshot-1.9.0-arm64.dmg","size":1,"digest":null}]},
-          {"tag_name":"v1.11.0","html_url":"p2","draft":false,"prerelease":false,"published_at":"2026-12-20T00:00:00Z","assets":[{"name":"NexaShot-1.11.0-x64.dmg","size":2,"digest":null},{"name":"NexaShot-1.11.0-arm64.dmg","size":3,"digest":"sha256:ab"}]},
-          {"tag_name":"v1.12.0","html_url":"p3","draft":false,"prerelease":true,"published_at":null,"assets":[{"name":"NexaShot-1.12.0-arm64.dmg","size":4,"digest":null}]},
-          {"tag_name":"v1.11.1","html_url":"p4","draft":false,"prerelease":false,"published_at":"2026-12-25T00:00:00Z","assets":[{"name":"NexaShot-1.11.1-arm64.dmg","size":5,"digest":null}]}]"#;
+          {"tag_name":"v1.9.0","html_url":"p1","draft":false,"prerelease":false,"published_at":"2026-12-01T00:00:00Z","assets":[{"name":"Snapshot-1.9.0-arm64.dmg","size":1,"browser_download_url":"u","digest":null}]},
+          {"tag_name":"v1.11.0","html_url":"p2","draft":false,"prerelease":false,"published_at":"2026-12-20T00:00:00Z","assets":[{"name":"NexaShot-1.11.0-x64.dmg","size":2,"browser_download_url":"u","digest":null},{"name":"NexaShot-1.11.0-arm64.dmg","size":3,"browser_download_url":"u","digest":"sha256:ab"}]},
+          {"tag_name":"v1.12.0","html_url":"p3","draft":false,"prerelease":true,"published_at":null,"assets":[{"name":"NexaShot-1.12.0-arm64.dmg","size":4,"browser_download_url":"u","digest":null}]},
+          {"tag_name":"v1.11.1","html_url":"p4","draft":false,"prerelease":false,"published_at":"2026-12-25T00:00:00Z","assets":[{"name":"NexaShot-1.11.1-arm64.dmg","size":5,"browser_download_url":"u","digest":null}]}]"#;
         let list = versions(serde_json::from_str(json).unwrap(), "NexaShot-*-arm64.dmg");
         assert_eq!(list.iter().map(|v| v.version.as_str()).collect::<Vec<_>>(), ["1.11.1", "1.11.0"]);
         assert_eq!(list[1].digest.as_deref(), Some("sha256:ab"));
@@ -169,7 +184,7 @@ mod tests {
 
     #[test]
     fn one_failure_keeps_what_was_known() {
-        let v = |n: &str| vec![Version { version: n.into(), date: String::new(), size: 0, file: String::new(), digest: None, page: String::new() }];
+        let v = |n: &str| vec![Version { version: n.into(), date: String::new(), size: 0, file: String::new(), digest: None, page: String::new(), url: String::new() }];
         let before = Found { when: 5, apps: HashMap::from([("a".into(), v("1.0")), ("b".into(), v("1.0"))]), failed: vec![] };
         let now = merge(before.clone(), vec![("a".into(), Ok(v("2.0"))), ("b".into(), Err("x".into()))]).unwrap();
         assert_eq!((now.apps["a"][0].version.as_str(), now.apps["b"][0].version.as_str()), ("2.0", "1.0"));

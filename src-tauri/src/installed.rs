@@ -8,6 +8,8 @@ pub struct Installed {
     pub version: Option<String>,
     /// The .app on a Mac, the .exe on Windows. None if Windows doesn't say where it is.
     pub path: Option<PathBuf>,
+    /// Installed for every user of a PC, which takes an administrator to change.
+    pub for_everyone: bool,
 }
 
 fn known(version: Option<String>) -> Option<String> {
@@ -16,23 +18,36 @@ fn known(version: Option<String>) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 pub fn find(apps: &[App]) -> Vec<Option<Installed>> {
-    use std::collections::HashMap;
-    let mut on_mac: HashMap<String, Installed> = HashMap::new();
+    let mut on_mac = std::collections::HashMap::new();
     let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
     for folder in [Some(PathBuf::from("/Applications")), home].into_iter().flatten() {
-        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|e| e != "app") {
-                continue;
-            }
-            let Ok(info) = plist::from_file::<_, plist::Dictionary>(path.join("Contents/Info.plist")) else { continue };
-            let text = |key| info.get(key).and_then(|v| v.as_string()).map(str::to_string);
-            if let Some(id) = text("CFBundleIdentifier") {
-                on_mac.entry(id).or_insert(Installed { version: known(text("CFBundleShortVersionString")), path: Some(path) });
-            }
+        for (id, version, path) in apps_in(&folder) {
+            on_mac.entry(id).or_insert(Installed { version, path: Some(path), for_everyone: false });
         }
     }
     apps.iter().map(|a| on_mac.remove(&a.mac.as_ref()?.bundle)).collect()
+}
+
+/// The bundle id, version and place of each app in a folder.
+#[cfg(target_os = "macos")]
+fn apps_in(folder: &std::path::Path) -> Vec<(String, Option<String>, PathBuf)> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "app") && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+        .filter_map(|path| {
+            let info: plist::Dictionary = plist::from_file(path.join("Contents/Info.plist")).ok()?;
+            let text = |key| info.get(key).and_then(|v| v.as_string()).map(str::to_string);
+            Some((text("CFBundleIdentifier")?, known(text("CFBundleShortVersionString")), path))
+        })
+        .collect()
+}
+
+/// The app with this bundle id in an opened download, or one folder down.
+#[cfg(target_os = "macos")]
+pub fn app_with(bundle: &str, folder: &std::path::Path) -> Option<PathBuf> {
+    let inside = std::fs::read_dir(folder).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path());
+    std::iter::once(folder.to_path_buf()).chain(inside).flat_map(|f| apps_in(&f)).find(|(id, _, _)| id == bundle).map(|(_, _, path)| path)
 }
 
 #[cfg(windows)]
@@ -47,7 +62,7 @@ pub fn find(apps: &[App]) -> Vec<Option<Installed>> {
             let text = |name: &str| entry.get_value::<String, _>(name).ok();
             let Some(name) = text("DisplayName") else { continue };
             let path = text("DisplayIcon").map(|i| icon_program(&i)).filter(|p| p.is_file());
-            on_pc.push((name, Installed { version: known(text("DisplayVersion")), path }));
+            on_pc.push((name, Installed { version: known(text("DisplayVersion")), path, for_everyone: root == HKEY_LOCAL_MACHINE }));
         }
     }
     apps.iter()
@@ -66,7 +81,7 @@ pub fn find(apps: &[App]) -> Vec<Option<Installed>> {
     apps.iter()
         .map(|a| {
             let version = have.split(',').find_map(|p| p.split_once('=').filter(|(id, _)| *id == a.id))?.1;
-            Some(Installed { version: known(Some(version.into())), path: None })
+            Some(Installed { version: known(Some(version.into())), path: None, for_everyone: false })
         })
         .collect()
 }
