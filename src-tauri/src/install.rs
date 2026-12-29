@@ -208,6 +208,28 @@ fn swap(place: &Path, copy: impl Fn(&Path) -> Result<(), String>) -> Result<(), 
 
 #[cfg(windows)]
 fn put_in_place(app: &App, version: &Version, _: Option<&Installed>, file: &Path, work: &Path) -> Result<(), String> {
+    // Now and then a setup made with electron-builder crashes as it starts, before
+    // it has changed anything. Then the exit code is negative, and trying again works.
+    let mut code = run_setup(app, file, work)?;
+    for _ in 0..2 {
+        if code >= 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        code = run_setup(app, file, work)?;
+    }
+    let now = crate::installed::find(std::slice::from_ref(app)).remove(0);
+    let there = now.is_some_and(|i| i.version.is_some_and(|v| releases::compare(&v, &version.version).is_eq()));
+    match (code, there) {
+        (0, true) => Ok(()),
+        (0, false) => Err(format!("{}'s setup finished, but version {} isn't there. Try again, or get it from GitHub.", app.name, version.version)),
+        _ => Err(format!("{}'s setup stopped before it was finished (code {code}). Close {} if it's open, then try again.", app.name, app.name)),
+    }
+}
+
+/// Runs a setup without windows, and gives its exit code.
+#[cfg(windows)]
+fn run_setup(app: &App, file: &Path, work: &Path) -> Result<i32, String> {
     const NEEDS_ADMIN: i32 = 740;
     // Every setup in the catalog is NSIS, where /S means no windows.
     let mut setup = Command::new(file).arg("/S").current_dir(work).spawn().map_err(|e| match e.raw_os_error() {
@@ -215,21 +237,18 @@ fn put_in_place(app: &App, version: &Version, _: Option<&Installed>, file: &Path
         _ => format!("{}'s setup couldn't be started: {e}", app.name),
     })?;
     let started = Instant::now();
-    let status = loop {
+    loop {
         match setup.try_wait().map_err(|e| e.to_string())? {
-            Some(status) => break status,
+            Some(status) => {
+                #[cfg(test)]
+                println!("setup ended with {:?}", status.code());
+                return Ok(status.code().unwrap_or(-1));
+            }
             None if started.elapsed() > Duration::from_secs(900) => {
                 return Err(format!("{}'s setup is still running after 15 minutes. Look for a window from it, or restart your PC.", app.name));
             }
             None => std::thread::sleep(Duration::from_millis(250)),
         }
-    };
-    let now = crate::installed::find(std::slice::from_ref(app)).remove(0);
-    let there = now.is_some_and(|i| i.version.is_some_and(|v| releases::compare(&v, &version.version).is_eq()));
-    match (status.success(), there) {
-        (true, true) => Ok(()),
-        (true, false) => Err(format!("{}'s setup finished, but version {} isn't there. Try again, or get it from GitHub.", app.name, version.version)),
-        _ => Err(format!("{}'s setup stopped before it was finished (code {}). Close {} if it's open, then try again.", app.name, status.code().unwrap_or(-1), app.name)),
     }
 }
 

@@ -20,7 +20,9 @@ jobs:
         include:
           - { os: windows-latest, app: nexapage }
           - { os: windows-latest, app: nexajot }
-          - { os: windows-latest, app: nexapass, rounds: 8 }
+          - { os: windows-latest, app: nexapass, rounds: 3 }
+          - { os: windows-latest, app: nexareel }
+          - { os: windows-latest, app: nexanasikh }
           - { os: macos-15-intel, app: nexajot }
           - { os: macos-15-intel, app: nexapass }
     runs-on: ${{ matrix.os }}
