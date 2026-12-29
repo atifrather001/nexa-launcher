@@ -125,20 +125,58 @@ jobs:
           $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe
           (Get-FileHash $setup).Hash
           Start-Process $setup -ArgumentList '/S' -Wait
-          $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Nexa Launcher'
+          $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'NexaShelf'
           $entry | Format-List DisplayName, DisplayVersion, Publisher, DisplayIcon
           Start-Process ($entry.DisplayIcon.Trim('"'))
           Start-Sleep 20
-          Get-Process nexa-launcher | Format-List Name, Responding, MainWindowTitle
+          Get-Process nexashelf | Format-List Name, Responding, MainWindowTitle
       - name: Install and open the launcher (Mac)
         if: runner.os == 'macOS'
         run: |
           M=$(mktemp -d); hdiutil attach -nobrowse -mountpoint "$M" src-tauri/target/universal-apple-darwin/release/bundle/*.dmg
-          ditto "$M/Nexa Launcher.app" "/Applications/Nexa Launcher.app"; hdiutil detach "$M"
-          codesign --verify --deep --strict "/Applications/Nexa Launcher.app"
-          lipo -archs "/Applications/Nexa Launcher.app/Contents/MacOS/"*
-          open "/Applications/Nexa Launcher.app"; sleep 20; pgrep -lf "Nexa Launcher"
+          ditto "$M/NexaShelf.app" "/Applications/NexaShelf.app"; hdiutil detach "$M"
+          codesign --verify --deep --strict "/Applications/NexaShelf.app"
+          lipo -archs "/Applications/NexaShelf.app/Contents/MacOS/"*
+          open "/Applications/NexaShelf.app"; sleep 20; pgrep -lf "NexaShelf"
+          ls ~/Library/WebKit ~/Library/Caches | grep -i nexa || true
           screencapture -x -t jpg screen.jpg && sips -Z 1000 -s formatOptions 50 screen.jpg >/dev/null && echo "PICTURE mac $(base64 -i screen.jpg | tr -d '\n')" || true
+          # Nexa Launcher, its old name, has the same identifier. Does opening NexaShelf open NexaShelf?
+          pkill nexashelf; sleep 3
+          ditto "/Applications/NexaShelf.app" "/Applications/Nexa Launcher.app"
+          for old in closed open; do
+            [ $old = closed ] || { open "/Applications/Nexa Launcher.app"; sleep 8; }
+            open "/Applications/NexaShelf.app"; sleep 8
+            echo "With the old one $old:"; pgrep -lf /Applications/Nexa; pkill nexashelf; sleep 3
+          done
+
+  # NexaShelf's setup has to take the place of Nexa Launcher 0.1.1, its old name.
+  replace:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: 6d536a514a3675337a79f61f00a2960723b54da0, path: old }
+      - name: Build both setups with a door for the test
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/both
+        run: |
+          for d in old .; do (cd $d
+            node -e "
+              const w = require('./src-tauri/tauri.conf.json').app.windows;
+              w[0].additionalBrowserArgs = '--remote-debugging-port=9222 --remote-allow-origins=*';
+              require('fs').writeFileSync('door.json', JSON.stringify({ app: { windows: w } }));"
+            npx --yes @tauri-apps/cli@2 build --debug --bundles nsis --config door.json); done
+          npm install --no-save --prefix scripts playwright-core
+          ls both/debug/bundle/nsis
+      - name: Install the old one, use it, then install the new one over it by hand
+        shell: powershell
+        run: scripts/try_replace.ps1
+      - name: Pictures
+        if: always()
+        shell: bash
+        run: for f in old question end new; do [ ! -f $f.jpg ] || echo "PICTURE $f $(base64 -w0 $f.jpg)"; done
 
   clicks:
     runs-on: windows-latest
@@ -157,7 +195,7 @@ jobs:
       - name: Click through it
         shell: bash
         run: |
-          node scripts/try_windows.mjs "$PWD/src-tauri/target/debug/nexa-launcher.exe" || BAD=1
+          node scripts/try_windows.mjs "$PWD/src-tauri/target/debug/nexashelf.exe" || BAD=1
           for f in screen about end; do [ ! -f $f.jpg ] || echo "PICTURE $f $(base64 -w0 $f.jpg)"; done
           tasklist | grep -iE 'nexa|webview' | head; netstat -ano | grep 9222 || true
           exit ${BAD:-0}

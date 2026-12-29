@@ -21,7 +21,7 @@ use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 /// The launcher's own repository, for Check for Updates and the About buttons.
-const REPO: &str = "nexa-launcher";
+const REPO: &str = "nexashelf";
 
 struct Known(Mutex<Found>);
 

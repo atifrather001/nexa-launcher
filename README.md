@@ -1,8 +1,6 @@
-# Nexa Launcher
+# NexaShelf
 
 One window for all the Nexa apps on Mac and Windows. It shows which ones you have, opens them, and tells you when a newer version is out.
-
-The name is a working title for now.
 
 ## What works
 

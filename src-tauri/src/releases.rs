@@ -52,7 +52,7 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| agent(ureq::Agent::config
 fn agent(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> ureq::Agent {
     config
         .https_only(true)
-        .user_agent(concat!("nexa-launcher/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("nexashelf/", env!("CARGO_PKG_VERSION")))
         .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .build()
         .into()

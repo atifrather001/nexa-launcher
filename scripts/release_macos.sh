@@ -25,11 +25,11 @@ cargo test --manifest-path src-tauri/Cargo.toml
 rm -rf "$OUT"
 npx --yes @tauri-apps/cli@2 build --target "$TARGET" --bundles app,dmg
 
-APP="$OUT/macos/Nexa Launcher.app"
+APP="$OUT/macos/NexaShelf.app"
 [[ "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")" == "$VERSION" ]] || { echo "The app has the wrong version."; exit 1; }
 codesign --verify --deep --strict "$APP"
-for ARCH in arm64 x86_64; do lipo "$APP/Contents/MacOS/nexa-launcher" -verify_arch "$ARCH"; done   # some versions of lipo take one at a time
-FILE="$OUT/Nexa-Launcher-$VERSION-macOS-universal.dmg"
+for ARCH in arm64 x86_64; do lipo "$APP/Contents/MacOS/nexashelf" -verify_arch "$ARCH"; done   # some versions of lipo take one at a time
+FILE="$OUT/NexaShelf-$VERSION-macOS-universal.dmg"
 mv "$OUT"/dmg/*.dmg "$FILE"
 shasum -a 256 "$FILE"
 [[ "${1:-}" != --build-only ]] || exit 0

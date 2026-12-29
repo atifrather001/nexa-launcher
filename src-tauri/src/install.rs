@@ -200,7 +200,7 @@ fn put_in_place(app: &App, _: &Version, have: Option<&Installed>, file: &Path, w
 
 #[cfg(target_os = "macos")]
 fn can_write(folder: &Path) -> bool {
-    let test = folder.join(format!(".nexa-launcher-{}", std::process::id()));
+    let test = folder.join(format!(".nexashelf-{}", std::process::id()));
     let ok = fs::create_dir(&test).is_ok();
     let _ = fs::remove_dir(&test);
     ok
@@ -394,7 +394,7 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("nexa-launcher-test-{name}-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("nexashelf-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         folder
