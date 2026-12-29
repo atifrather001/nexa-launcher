@@ -2,3 +2,5 @@ target/
 node_modules/
 gen/
 .DS_Store
+scripts/node_modules/
+scripts/package*.json

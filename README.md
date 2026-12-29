@@ -30,9 +30,14 @@ cargo test
 cargo run
 ```
 
-The **Check** workflow also installs real releases on throwaway Mac and Windows machines, and makes the Windows installer.
+The **Check** workflow also installs real releases on throwaway Mac and Windows machines, and clicks through the launcher itself.
 
-To build an installer, run `npx @tauri-apps/cli@2 build` in this folder. Mac releases are built on a NexaSecure Mac.
+To make a release:
+
+1. Raise the version in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, and write `docs/release-notes/<version>.md`.
+2. Run **Draft release** under Actions. It adds the Windows installer to a draft.
+3. On a NexaSecure Mac, run `bash scripts/release_macos.sh`. It adds the Mac app.
+4. Check the draft, then publish it.
 
 ## Add or change an app
 

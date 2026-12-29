@@ -1,0 +1,33 @@
+# Builds the Windows installer and puts it in a draft release, which only the
+# owner can see. scripts/release_macos.sh adds the Mac app from a NexaSecure Mac.
+# Nothing is public until the owner publishes the draft on GitHub.
+name: Draft release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: npx --yes @tauri-apps/cli@2 build --bundles nsis
+      - name: Add it to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          FILE="Nexa-Launcher-$V-Windows-x64-Setup.exe"
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe "$FILE"
+          if [ "$(gh release view "v$V" --json isDraft -q .isDraft 2>/dev/null)" = false ]; then echo "v$V is already published. Raise the version first."; exit 1; fi
+          gh release view "v$V" >/dev/null 2>&1 || gh release create "v$V" --draft --target "$GITHUB_SHA" --title "Nexa Launcher $V" --notes-file "docs/release-notes/$V.md"
+          gh release upload "v$V" "$FILE" --clobber
+          sha256sum "$FILE"
