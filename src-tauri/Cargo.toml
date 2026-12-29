@@ -1,6 +1,6 @@
 [package]
 name = "nexa-launcher"
-version = "0.1.0"
+version = "0.1.1"
 description = "Lists, opens and checks for updates to the Nexa apps"
 authors = ["NexaSecure Cloud and AI Inc."]
 license = "MIT"

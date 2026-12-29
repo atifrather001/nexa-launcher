@@ -84,9 +84,19 @@ jobs:
           icacls C:\try /grant 'visitor:(OI)(CI)M' | Out-Null
           $who = New-Object pscredential visitor, $password
           $env:TEMP = $env:TMP = 'C:\try'
-          $p = Start-Process C:\try\test.exe -ArgumentList 'everyone_refused --ignored --nocapture' -Credential $who -WorkingDirectory C:\try -LoadUserProfile -Wait -PassThru -RedirectStandardOutput C:\try\out.txt -RedirectStandardError C:\try\err.txt
-          Get-Content C:\try\out.txt, C:\try\err.txt
-          exit $p.ExitCode
+          function Try-It {
+            $p = Start-Process C:\try\test.exe -ArgumentList 'everyone_refused --ignored --nocapture' -Credential $who -WorkingDirectory C:\try -LoadUserProfile -Wait -PassThru -RedirectStandardOutput C:\try\out.txt -RedirectStandardError C:\try\err.txt
+            Get-Content C:\try\out.txt, C:\try\err.txt | Out-Host
+            if ($p.ExitCode) { exit $p.ExitCode }
+          }
+          Try-It
+          # Now Windows really asks. Nobody answers, and after two minutes it takes that as a no.
+          if ($env:INSTALL_ID -eq 'nexacommander') {
+            Set-ItemProperty $policy ConsentPromptBehaviorUser 3
+            Set-ItemProperty $policy PromptOnSecureDesktop 0
+            $env:EXPECT_DECLINED = 1
+            Try-It
+          }
 
   build:
     strategy:

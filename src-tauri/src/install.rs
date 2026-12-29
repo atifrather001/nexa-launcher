@@ -323,7 +323,7 @@ fn run_setup(app: &App, file: &Path, work: &Path) -> Result<i32, String> {
 fn run_setup_as_administrator(app: &App, file: &Path, window: isize, allowed: impl Fn()) -> Result<Option<i32>, String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, ERROR_CANCELLED, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, ERROR_ACCESS_DISABLED_BY_POLICY, ERROR_CANCELLED, WAIT_OBJECT_0},
         System::{
             Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE},
             Threading::{GetExitCodeProcess, WaitForSingleObject},
@@ -362,7 +362,10 @@ fn run_setup_as_administrator(app: &App, file: &Path, window: isize, allowed: im
         }
     };
     let setup = std::thread::scope(|scope| scope.spawn(start).join());
-    let setup = setup.map_err(|_| "The setup couldn't be started.")?.map_err(|e| format!("Windows didn't let {}'s setup run as administrator: {e}", app.name))?;
+    let setup = setup.map_err(|_| "The setup couldn't be started.")?.map_err(|e| match e.raw_os_error() {
+        Some(code) if code == ERROR_ACCESS_DISABLED_BY_POLICY as i32 => format!("{} is installed for everyone on this PC, and your account may not change it. Ask whoever manages this PC.", app.name),
+        _ => format!("Windows didn't let {}'s setup run as administrator: {e}", app.name),
+    })?;
     let Some(setup) = setup else { return Ok(None) };
     if setup == 0 {
         return Err(format!("{}'s setup couldn't be followed. Check for updates in a minute to see if it worked.", app.name));
@@ -568,6 +571,9 @@ mod tests {
         let found = releases::check(crate::catalog::Computer::Windows, Default::default()).unwrap();
         let result = install(app, &found.apps[&app.id][1], Some(&before), &temp("refused"), 0, |_| ());
         println!("refused: {result:?}");
+        if std::env::var_os("EXPECT_DECLINED").is_some() {
+            assert_eq!(result, Ok(Outcome::Declined));
+        }
         assert_ne!(result, Ok(Outcome::Installed));
         let after = find().unwrap();
         assert_eq!((after.version, after.path, after.for_everyone), (before.version, before.path, true));
