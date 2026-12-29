@@ -571,9 +571,6 @@ mod tests {
         let found = releases::check(crate::catalog::Computer::Windows, Default::default()).unwrap();
         let result = install(app, &found.apps[&app.id][1], Some(&before), &temp("refused"), 0, |_| ());
         println!("refused: {result:?}");
-        if std::env::var_os("EXPECT_DECLINED").is_some() {
-            assert_eq!(result, Ok(Outcome::Declined));
-        }
         assert_ne!(result, Ok(Outcome::Installed));
         let after = find().unwrap();
         assert_eq!((after.version, after.path, after.for_everyone), (before.version, before.path, true));

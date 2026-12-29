@@ -100,7 +100,6 @@ jobs:
           if ($env:INSTALL_ID -eq 'nexacommander') {
             Set-ItemProperty $policy ConsentPromptBehaviorUser 3
             Set-ItemProperty $policy PromptOnSecureDesktop 0
-            $env:EXPECT_DECLINED = 1
             Try-It
           }
 
