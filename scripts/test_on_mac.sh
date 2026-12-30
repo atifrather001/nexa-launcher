@@ -17,7 +17,7 @@ swiftc scripts/refuses/Refuses.swift -o "$T/Refuses.app/Contents/MacOS/Refuses"
 REFUSES="$T/Refuses.app" test_it keeps_unsaved_work -- --ignored --nocapture
 
 # A copy of NexaJot, run by a copy of Node.js that is named Claude.
-ditto /Applications/NexaJot.app "$T/NexaJot.app"
+ditto "/Applications/NexaJot by NexaSecureAI.app" "$T/NexaJot.app"
 mkdir -p "$T/Claude.app/Contents/MacOS"
 cp "$(node -p process.execPath)" "$T/Claude.app/Contents/MacOS/Claude"
 "$T/Claude.app/Contents/MacOS/Claude" --version
