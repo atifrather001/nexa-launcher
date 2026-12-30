@@ -42,6 +42,9 @@ fn look() -> System {
 
 /// The running copies of an app, without the processes that belong to another one of them.
 fn copies(system: &System, path: &Path) -> Vec<Copy> {
+    // Running programs are listed under their real place, not under a link to it.
+    let real = if cfg!(windows) { None } else { path.canonicalize().ok() };
+    let path = real.as_deref().unwrap_or(path);
     // The .app itself, or the folder the .exe is in.
     let folder = if cfg!(windows) { path.parent().unwrap_or(path) } else { path };
     let folder = folder.to_string_lossy().to_lowercase();
@@ -394,9 +397,10 @@ mod tests {
         }
     }
 
-    /// A stand-in for Claude, which starts an app without a window.
+    /// A stand-in for Claude, which starts an app without a window. A Mac doesn't run
+    /// copies of its own bash and sleep, so closes_a_copy does this there.
     #[test]
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn closes_copies_that_another_program_started() {
         use std::process::Command;
         let folder = std::env::temp_dir().join(format!("nexashelf-running-{}", std::process::id()));
@@ -414,7 +418,11 @@ mod tests {
             started
         };
         let mut claude = start(r#""$1" 60 & "$1" 61 & wait; sleep 60"#);
-        assert_eq!(in_use(&app), Some(InUse { open: false, by: Some("Claude".into()) }));
+        let seen = Some(InUse { open: false, by: Some("Claude".into()) });
+        assert_eq!(in_use(&app), seen);
+        let link = folder.join("link");
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        assert_eq!(in_use(&link.join("App.app")), seen);
         close(&app, "App").unwrap();
         assert_eq!(in_use(&app), None);
         assert!(claude.try_wait().unwrap().is_none(), "the program that started them goes on");
