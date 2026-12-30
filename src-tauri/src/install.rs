@@ -4,7 +4,7 @@
 //! everyone on a PC needs an administrator, and Windows itself asks for that.
 
 use crate::{
-    catalog::{App, CATALOG},
+    catalog::{App, OWNER},
     installed::Installed,
     releases::{self, Version},
 };
@@ -61,7 +61,7 @@ pub enum Outcome {
 
 /// `window` is the launcher's, so that Windows shows its question in front of it.
 pub fn install(app: &App, version: &Version, have: Option<&Installed>, folder: &Path, window: isize, progress: impl Fn(Step)) -> Result<Outcome, String> {
-    let start = format!("https://github.com/{}/{}/releases/download/", CATALOG.owner, app.repo).to_lowercase();
+    let start = format!("https://github.com/{}/{}/releases/download/", OWNER, app.repo).to_lowercase();
     if !version.url.to_lowercase().starts_with(&start) {
         return Err("This download isn't from the app's own GitHub page, so it wasn't used. Check for updates and try again.".into());
     }

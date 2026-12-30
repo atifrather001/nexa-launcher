@@ -39,7 +39,7 @@ function buttons(a) {
   if (a.installed) return open + more || '<p class="why">Open it from the Start menu</p>';
   return newest(a) ? b('go', 'get', 'Install', 'Install') + more : '';
 }
-const card = (a, v, act) => `<article class="app ${a.unavailable && !a.installed ? 'off' : ''}"><img src="img/${a.id}.webp" alt=""><h3>${esc(a.name)}</h3><div class="v">${v}</div><p class="d">${esc(a.desc)}</p><div class="act" id="act-${a.id}">${act}</div>${errors[a.id] ? `<p class="err" role="alert">${esc(errors[a.id])}</p>` : ''}</article>`;
+const card = (a, v, act) => `<article class="app ${a.unavailable && !a.installed ? 'off' : ''}"><img src="${esc(a.logo)}" alt=""><h3>${esc(a.name)}</h3><div class="v">${v}</div><p class="d">${esc(a.desc)}</p><div class="act" id="act-${a.id}">${act}</div>${errors[a.id] ? `<p class="err" role="alert">${esc(errors[a.id])}</p>` : ''}</article>`;
 
 function draw() {
   const f = document.activeElement?.dataset, key = f?.do && `[data-do="${f.do}"][data-id="${f.id}"]`;
@@ -137,6 +137,7 @@ async function next() {
   if (running || !queue.length) return;
   running = true;
   let [id, version, all] = queue.shift(), a = data.apps.find((x) => x.id === id), total;
+  if (!a) { delete jobs[id]; running = false; draw(); return next(); } // no longer in the list
   const step = (text, part) => { jobs[id] = { text, part }; const e = $(`#act-${id}`); if (e) e.innerHTML = working(jobs[id]); };
   const progress = new Channel();
   progress.onmessage = (s) => {
@@ -150,6 +151,7 @@ async function next() {
       step('Looking for the newest version');
       data = await invoke('check', { id, full: true });
       a = data.apps.find((x) => x.id === id);
+      if (!a) throw 'It isn’t in the list any more.';
       if (a.failed) throw `Couldn’t look for the newest version, so nothing was changed. ${a.failed}`;
       version = newest(a)?.version;
       if (!version) throw 'There’s no download for this computer any more.';
@@ -160,7 +162,7 @@ async function next() {
     else {
       errors[id] = `Windows didn’t get your OK, so ${a.name} is still on ${a.version ?? 'the version it had'}. Nothing was changed.`;
       // One no ends the questions from Update All.
-      const asks = ([other, , too]) => all && too && data.apps.find((x) => x.id === other).for_everyone;
+      const asks = ([other, , too]) => all && too && data.apps.find((x) => x.id === other)?.for_everyone;
       for (const [other] of queue.filter(asks)) {
         delete jobs[other];
         errors[other] = `Not updated, because Windows didn’t get your OK for ${a.name}. Press Update when you’re ready.`;

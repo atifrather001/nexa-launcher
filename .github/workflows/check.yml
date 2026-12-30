@@ -7,13 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: Run only this job (installs, everyone, build, replace or clicks)
+        description: Run only this job (installs, everyone, build, old-list-mac, replace, new-app or clicks)
 
 permissions:
   contents: read
 
 env:
   LAUNCHER_GITHUB_TOKEN: ${{ github.token }}
+  LAUNCHER_LIST: ${{ github.sha }} # the app list to read online, instead of main's
 
 jobs:
   installs:
@@ -146,17 +147,6 @@ jobs:
           open "/Applications/NexaShelf.app"; sleep 20; pgrep -lf "NexaShelf"
           ls ~/Library/WebKit ~/Library/Caches | grep -i nexa || true
           screencapture -x -t jpg screen.jpg && sips -Z 1000 -s formatOptions 50 screen.jpg >/dev/null && echo "PICTURE mac $(base64 -i screen.jpg | tr -d '\n')" || true
-          # With a list from a moment ago that misses the newest versions, opening it has to find them.
-          pkill nexashelf; sleep 3
-          KEPT=~/Library/Caches/com.nexasecure.launcher/releases.json
-          newest() { node -p "const l = require('$KEPT'); Object.entries(l.apps).filter(([, v]) => v.length).map(([id, v]) => id + ' ' + v[0].version).sort().join(', ')"; }
-          NOW=$(newest); echo "Newest: $NOW"; [ -n "$NOW" ]
-          node -e "
-            const l = require('$KEPT');
-            for (const v of Object.values(l.apps)) if (v.length > 1) v.shift();
-            require('fs').writeFileSync('$KEPT', JSON.stringify({ ...l, when: Math.floor(Date.now() / 1000) }));"
-          echo "Kept before opening: $(newest)"; [ "$(newest)" != "$NOW" ]
-          open "/Applications/NexaShelf.app"; sleep 20; echo "After opening: $(newest)"; [ "$(newest)" = "$NOW" ]
           # Nexa Launcher, its old name, has the same identifier. Does opening NexaShelf open NexaShelf?
           pkill nexashelf; sleep 3
           ditto "/Applications/NexaShelf.app" "/Applications/Nexa Launcher.app"
@@ -165,6 +155,34 @@ jobs:
             open "/Applications/NexaShelf.app"; sleep 8
             echo "With the old one $old:"; pgrep -lf /Applications/Nexa; pkill nexashelf; sleep 3
           done
+
+  # A test build may use the test machine's own GitHub allowance, which a release build doesn't.
+  old-list-mac:
+    if: ${{ !inputs.only || inputs.only == 'old-list-mac' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: npx --yes @tauri-apps/cli@2 build --debug --bundles app
+      - name: Open it with a list from a moment ago that misses the newest versions
+        run: |
+          KEPT=~/Library/Caches/com.nexasecure.launcher/releases.json
+          newest() { node -p "const l = require('$KEPT'); Object.entries(l.apps).filter(([, v]) => v.length).map(([id, v]) => id + ' ' + v[0].version).sort().join(', ')"; }
+          run() { src-tauri/target/debug/bundle/macos/NexaShelf.app/Contents/MacOS/nexashelf & sleep 25; }
+          uname -m; run; NOW=$(newest); echo "Newest: $NOW"; [ -n "$NOW" ]; pkill nexashelf; sleep 3
+          node -e "
+            const l = require('$KEPT');
+            for (const v of Object.values(l.apps)) if (v.length > 1) v.shift();
+            require('fs').writeFileSync('$KEPT', JSON.stringify({ ...l, when: Math.floor(Date.now() / 1000) }));"
+          echo "Kept before opening: $(newest)"; [ "$(newest)" != "$NOW" ]
+          run; echo "After opening: $(newest)"; [ "$(newest)" = "$NOW" ]
+          cmp ~/Library/Caches/com.nexasecure.launcher/apps.json src-tauri/catalog.json && echo "It has the list online"
+          screencapture -x -t jpg screen.jpg && sips -Z 1000 -s formatOptions 50 screen.jpg >/dev/null && echo "PICTURE mac $(base64 -i screen.jpg | tr -d '\n')" || true
+          pkill nexashelf
 
   # NexaShelf's setup has to take the place of Nexa Launcher 0.1.1, its old name.
   replace:
@@ -195,6 +213,34 @@ jobs:
         if: always()
         shell: bash
         run: for f in old question end new; do [ ! -f $f.jpg ] || echo "PICTURE $f $(base64 -w0 $f.jpg)"; done
+
+  # An app that this launcher was built without shows up from the list online.
+  new-app:
+    if: ${{ !inputs.only || inputs.only == 'new-app' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build it without NexaPage and Solitaire
+        shell: bash
+        run: |
+          node -e "
+            const fs = require('fs'), list = require('./src-tauri/catalog.json');
+            list.apps = list.apps.filter((a) => a.id !== 'nexapage');
+            list.games = list.games.filter((g) => g.id !== 'solitaire');
+            fs.writeFileSync('src-tauri/catalog.json', JSON.stringify(list));
+            for (const id of ['nexapage', 'solitaire']) fs.unlinkSync('ui/img/' + id + '.webp');
+            const w = require('./src-tauri/tauri.conf.json').app.windows;
+            w[0].additionalBrowserArgs = '--remote-debugging-port=9222 --remote-allow-origins=*';
+            fs.writeFileSync('door.json', JSON.stringify({ app: { windows: w } }));"
+          npx --yes @tauri-apps/cli@2 build --debug --no-bundle --config door.json
+          npm install --no-save --prefix scripts playwright-core
+      - name: Look for both
+        shell: bash
+        run: |
+          node scripts/try_new_app.mjs "$PWD/src-tauri/target/debug/nexashelf.exe" || BAD=1
+          [ ! -f newapp.jpg ] || echo "PICTURE newapp $(base64 -w0 newapp.jpg)"
+          exit ${BAD:-0}
 
   clicks:
     if: ${{ !inputs.only || inputs.only == 'clicks' }}

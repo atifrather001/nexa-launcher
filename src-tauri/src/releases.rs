@@ -3,7 +3,7 @@
 //! Its web pages aren't limited like that, and name an app's newest version. So
 //! a check asks for that first, and for the details only if the version is new.
 
-use crate::catalog::{fits, Computer, CATALOG};
+use crate::catalog::{self, fits, Computer, OWNER};
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
@@ -92,7 +92,7 @@ fn reason(e: ureq::Error) -> String {
 /// The newest version, from where GitHub's page for it leads. None if there is none.
 fn latest(repo: &str) -> Result<Option<String>, String> {
     static LOOK: LazyLock<ureq::Agent> = LazyLock::new(|| agent(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).max_redirects(0)));
-    let mut url = format!("https://github.com/{}/{repo}/releases/latest", CATALOG.owner);
+    let mut url = format!("https://github.com/{}/{repo}/releases/latest", OWNER);
     for _ in 0..4 {
         let answer = LOOK.head(&url).call().map_err(reason)?;
         let Some(next) = answer.headers().get("location").and_then(|l| l.to_str().ok()) else { break };
@@ -104,9 +104,14 @@ fn latest(repo: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+/// A small file, read whole.
+pub fn small_file(url: &str, most: u64) -> Result<Vec<u8>, String> {
+    AGENT.get(url).call().map_err(reason)?.body_mut().with_config().limit(most).read_to_vec().map_err(reason)
+}
+
 /// Every release with its files. This is what GitHub limits.
 fn get(repo: &str) -> Result<Vec<Release>, String> {
-    let url = format!("https://api.github.com/repos/{}/{repo}/releases?per_page=50", CATALOG.owner);
+    let url = format!("https://api.github.com/repos/{}/{repo}/releases?per_page=50", OWNER);
     let ask = AGENT.get(&url).header("Accept", "application/vnd.github+json");
     // Test machines share an address, and with it GitHub's hourly limit. Not in release builds.
     #[cfg(debug_assertions)]
@@ -157,7 +162,7 @@ fn ask(file: &str, known: &[Version], full: bool, latest: impl Fn() -> Result<Op
 
 /// Asks GitHub about every app that runs here, or only one.
 pub fn check(computer: Computer, known: &Found, only: Option<&str>, full: bool) -> Vec<(String, Answer)> {
-    let apps = CATALOG.apps.iter().filter(|a| only.is_none_or(|id| a.id == id));
+    let apps = catalog::now().apps.iter().filter(|a| only.is_none_or(|id| a.id == id));
     std::thread::scope(|scope| {
         let tasks: Vec<_> = apps
             .filter_map(|app| {

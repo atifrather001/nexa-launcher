@@ -3,15 +3,16 @@
 mod catalog;
 mod install;
 mod installed;
+mod online;
 mod releases;
 
-use catalog::{Computer, CATALOG};
+use catalog::{Computer, OWNER, REPO};
 use install::{Outcome, Step};
 use releases::{Found, Version};
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering::SeqCst},
         Mutex,
@@ -19,9 +20,6 @@ use std::{
 };
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
-
-/// The launcher's own repository, for Check for Updates and the About buttons.
-const REPO: &str = "nexashelf";
 
 struct Known(Mutex<Found>);
 
@@ -39,6 +37,8 @@ struct Row {
     id: &'static str,
     name: &'static str,
     desc: &'static str,
+    /// Where the window finds its picture.
+    logo: String,
     unavailable: Option<&'static str>,
     installed: bool,
     version: Option<String>,
@@ -58,15 +58,23 @@ struct List {
     /// Seconds since 1970, or 0 if GitHub was never asked.
     checked: u64,
     apps: Vec<Row>,
-    games: &'static [catalog::Game],
+    games: Vec<Game>,
 }
 
-fn list(found: &Found, pins: &BTreeSet<String>) -> List {
-    let computer = Computer::this();
-    let apps = CATALOG
+#[derive(Serialize)]
+struct Game {
+    id: &'static str,
+    name: &'static str,
+    desc: &'static str,
+    logo: String,
+}
+
+fn list(found: &Found, pins: &BTreeSet<String>, folder: &Path) -> List {
+    let (computer, now) = (Computer::this(), catalog::now());
+    let apps = now
         .apps
         .iter()
-        .zip(installed::find(&CATALOG.apps))
+        .zip(installed::find(&now.apps))
         .map(|(app, have)| {
             let versions = if app.file(computer).is_some() { found.apps.get(&app.id).cloned().unwrap_or_default() } else { vec![] };
             let version = have.as_ref().and_then(|i| i.version.clone());
@@ -76,6 +84,7 @@ fn list(found: &Found, pins: &BTreeSet<String>) -> List {
                 id: &app.id,
                 name: &app.name,
                 desc: &app.desc,
+                logo: online::logo(folder, &app.id, app.logo.as_deref()),
                 unavailable: app.unavailable(computer),
                 installed: have.is_some(),
                 for_everyone: have.as_ref().is_some_and(|i| i.for_everyone),
@@ -89,30 +98,38 @@ fn list(found: &Found, pins: &BTreeSet<String>) -> List {
             }
         })
         .collect();
-    List { checked: found.when, apps, games: &CATALOG.games }
+    let games = now.games.iter().map(|g| Game { id: &g.id, name: &g.name, desc: &g.desc, logo: online::logo(folder, &g.id, g.logo.as_deref()) }).collect();
+    List { checked: found.when, apps, games }
 }
 
-fn kept(app: &AppHandle) -> Option<PathBuf> {
-    Some(app.path().app_cache_dir().ok()?.join("releases.json"))
+/// Where copies of what's online are kept.
+fn folder(app: &AppHandle) -> PathBuf {
+    app.path().app_cache_dir().unwrap_or_default()
+}
+
+fn kept(app: &AppHandle) -> PathBuf {
+    folder(app).join("releases.json")
 }
 
 /// What is known already, without asking GitHub.
 #[tauri::command(async)]
-fn show(known: State<Known>, pins: State<Pinned>) -> List {
-    list(&known.0.lock().unwrap(), &pins.0.lock().unwrap())
+fn show(app: AppHandle, known: State<Known>, pins: State<Pinned>) -> List {
+    list(&known.0.lock().unwrap(), &pins.0.lock().unwrap(), &folder(&app))
 }
 
-/// Asks GitHub for the newest versions, of every app or only one.
+/// Asks GitHub for the newest versions, of every app or only one. For every app,
+/// it gets the newest list of apps first.
 #[tauri::command(async)]
 fn check(app: AppHandle, id: Option<&str>, full: bool, known: State<Known>, pins: State<Pinned>) -> List {
+    if id.is_none() {
+        online::refresh(&folder(&app));
+    }
     let before = known.0.lock().unwrap().clone();
     let answers = releases::check(Computer::this(), &before, id, full);
     let mut found = known.0.lock().unwrap();
     found.take(answers, id.is_none());
-    if let Some(file) = kept(&app) {
-        releases::save(&file, &found);
-    }
-    list(&found, &pins.0.lock().unwrap())
+    releases::save(&kept(&app), &found);
+    list(&found, &pins.0.lock().unwrap(), &folder(&app))
 }
 
 fn pins_file(app: &AppHandle) -> Option<PathBuf> {
@@ -138,7 +155,8 @@ fn unpin(app: AppHandle, id: &str, pins: State<Pinned>) {
 #[tauri::command(async)]
 fn install_app(app: AppHandle, id: &str, version: &str, progress: Channel<Step>, window: tauri::WebviewWindow, known: State<Known>, pins: State<Pinned>, one: State<Installing>) -> Result<Outcome, String> {
     let _one = one.0.try_lock().map_err(|_| "Another install is still running.")?;
-    let at = CATALOG.apps.iter().position(|a| a.id == id).ok_or("That app isn't in the list.")?;
+    let apps = &catalog::now().apps;
+    let at = apps.iter().position(|a| a.id == id).ok_or("That app isn't in the list.")?;
     let (wanted, newest) = {
         let found = known.0.lock().unwrap();
         let versions = found.apps.get(id).ok_or("That version isn't in the list any more.")?;
@@ -146,9 +164,9 @@ fn install_app(app: AppHandle, id: &str, version: &str, progress: Channel<Step>,
         let newest = versions.first() == Some(&wanted);
         (wanted, newest)
     };
-    let have = installed::find(&CATALOG.apps).swap_remove(at);
+    let have = installed::find(apps).swap_remove(at);
     let folder = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("download");
-    let result = install::install(&CATALOG.apps[at], &wanted, have.as_ref(), &folder, handle(&window), |step| {
+    let result = install::install(&apps[at], &wanted, have.as_ref(), &folder, handle(&window), |step| {
         PLACING.store(!matches!(step, Step::Downloading(_)), SeqCst);
         let _ = progress.send(step);
     });
@@ -185,26 +203,27 @@ fn check_launcher(app: AppHandle) -> Result<SelfCheck, String> {
 
 #[tauri::command(async)]
 fn open_app(app: AppHandle, id: &str) -> Result<(), String> {
-    let at = CATALOG.apps.iter().position(|a| a.id == id).ok_or("That app isn't in the list.")?;
-    let path = installed::find(&CATALOG.apps).swap_remove(at).and_then(|i| i.path).ok_or("It isn't on this computer any more.")?;
+    let apps = &catalog::now().apps;
+    let at = apps.iter().position(|a| a.id == id).ok_or("That app isn't in the list.")?;
+    let path = installed::find(apps).swap_remove(at).and_then(|i| i.path).ok_or("It isn't on this computer any more.")?;
     app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
 }
 
 /// Opens one of a few known pages in the browser. The window can't name an address itself.
 #[tauri::command(async)]
 fn open_page(app: AppHandle, page: &str, id: Option<&str>, version: Option<&str>, known: State<Known>) -> Result<(), String> {
-    let mine = format!("https://github.com/{}/{REPO}", CATALOG.owner);
+    let mine = format!("https://github.com/{OWNER}/{REPO}");
     let url = match (page, id) {
         ("github", _) => mine,
         ("issue", _) => mine + "/issues/new",
         ("releases", _) => mine + "/releases",
         ("game", Some(id)) => {
-            let game = CATALOG.games.iter().find(|g| g.id == id).ok_or("That game isn't in the list.")?;
-            format!("https://{}.github.io/{}/", CATALOG.owner, game.repo)
+            let game = catalog::now().games.iter().find(|g| g.id == id).ok_or("That game isn't in the list.")?;
+            format!("https://{OWNER}.github.io/{}/", game.repo)
         }
         ("version", Some(id)) => {
             let repo = &catalog::find(id).ok_or("That app isn't in the list.")?.repo;
-            let start = format!("https://github.com/{}/{repo}/releases", CATALOG.owner);
+            let start = format!("https://github.com/{OWNER}/{repo}/releases");
             let found = known.0.lock().unwrap();
             let page = found.apps.get(id).and_then(|l| l.iter().find(|v| Some(v.version.as_str()) == version)).map(|v| v.page.clone());
             page.filter(|p| p.to_lowercase().starts_with(&start.to_lowercase())).unwrap_or(start)
@@ -241,8 +260,8 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let found = kept(app.handle()).map(|f| releases::load(&f)).unwrap_or_default();
-            app.manage(Known(Mutex::new(found)));
+            online::start(&folder(app.handle()));
+            app.manage(Known(Mutex::new(releases::load(&kept(app.handle())))));
             let pins = pins_file(app.handle()).and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok());
             app.manage(Pinned(Mutex::new(pins.unwrap_or_default())));
             app.manage(Installing(Mutex::new(())));
@@ -287,7 +306,7 @@ mod tests {
             assert_eq!(found.apps.values().filter(|v| !v.is_empty()).count(), count);
             if let Ok(folder) = std::env::var("LIVE_LISTS") {
                 std::env::set_var("LAUNCHER_AS", ["mac-arm", "mac-intel", "windows"][computer as usize]);
-                std::fs::write(format!("{folder}/list-{}.json", computer as usize), serde_json::to_vec(&list(&found, &BTreeSet::new())).unwrap()).unwrap();
+                std::fs::write(format!("{folder}/list-{}.json", computer as usize), serde_json::to_vec(&list(&found, &BTreeSet::new(), Path::new(""))).unwrap()).unwrap();
             }
             assert!(found.apps.values().flatten().all(|v| v.digest.as_ref().is_some_and(|d| d.starts_with("sha256:"))));
         }
