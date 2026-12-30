@@ -271,7 +271,7 @@ jobs:
           mkdir -p "$(dirname "$STAND_IN")" && cp "$(node -p process.execPath)" "$STAND_IN"
           if [ "$RUNNER_OS" = Windows ]; then
             mkdir -p /c/refuses; export REFUSES='C:\refuses\Refuses.exe'
-            /c/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe -nologo -target:winexe "-out:$REFUSES" scripts/refuses/Refuses.cs
+            /c/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe -nologo -target:winexe "-out:$REFUSES" 'scripts\refuses\Refuses.cs'
           else
             export REFUSES=/tmp/Refuses.app; mkdir -p "$REFUSES/Contents/MacOS"
             swiftc scripts/refuses/Refuses.swift -o "$REFUSES/Contents/MacOS/Refuses"
