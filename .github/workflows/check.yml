@@ -1,13 +1,15 @@
 # Tests the launcher, including real installs of real releases, on throwaway
 # Mac and Windows machines. It never publishes.
-# Mac releases are built on a NexaSecure Mac; the Mac build here is only a check.
+# Mac releases are built and tested on a NexaSecure Mac: scripts/test_on_mac.sh and
+# scripts/test_self_update_on_mac.sh. The Mac jobs here install real apps, so they need
+# a throwaway Mac, and only run when they are named.
 name: Check
 
 on:
   workflow_dispatch:
     inputs:
       only:
-        description: Run only this job (installs, everyone, build, old-list-mac, replace, new-app, hidden-copies, self-update or clicks)
+        description: Run only this job (installs, everyone, build, replace, new-app, hidden-copies, self-update, clicks, or old-list-mac, installs-mac, build-mac, hidden-copies-mac)
 
 permissions:
   contents: read
@@ -33,6 +35,32 @@ jobs:
           - { os: windows-latest, app: nexaleap }
           - { os: windows-latest, app: nexapop }
           - { os: windows-latest, app: nexashot }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: src-tauri
+    env:
+      INSTALL_ID: ${{ matrix.app }}
+      INSTALL_ROUNDS: ${{ matrix.rounds || 1 }}
+    steps: &installs
+      - uses: actions/checkout@v4
+      - run: cargo test
+      - run: cargo test real_download -- --ignored
+      - run: cargo test real_install -- --ignored --nocapture
+      - name: Why an app didn't open
+        if: failure() && runner.os == 'macOS'
+        run: |
+          for a in /Applications/Nexa*.app; do echo "$a"; "$a/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$a/Contents/Info.plist")" & sleep 8; done; kill $(jobs -p) || true
+          for f in ~/Library/Logs/DiagnosticReports/*.ips; do echo "$f"; head -c 3000 "$f"; done
+
+  installs-mac:
+    if: ${{ inputs.only == 'installs-mac' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
           - { os: macos-15-intel, app: nexajot }
           - { os: macos-15-intel, app: nexadownloader }
           - { os: macos-15-intel, app: nexacommander }
@@ -58,16 +86,7 @@ jobs:
     env:
       INSTALL_ID: ${{ matrix.app }}
       INSTALL_ROUNDS: ${{ matrix.rounds || 1 }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: cargo test
-      - run: cargo test real_download -- --ignored
-      - run: cargo test real_install -- --ignored --nocapture
-      - name: Why an app didn't open
-        if: failure() && runner.os == 'macOS'
-        run: |
-          for a in /Applications/Nexa*.app; do echo "$a"; "$a/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$a/Contents/Info.plist")" & sleep 8; done; kill $(jobs -p) || true
-          for f in ~/Library/Logs/DiagnosticReports/*.ips; do echo "$f"; head -c 3000 "$f"; done
+    steps: *installs
 
   everyone:
     if: ${{ !inputs.only || inputs.only == 'everyone' }}
@@ -126,13 +145,12 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, run: npx --yes @tauri-apps/cli@2 build --bundles nsis }
-          - { os: macos-15-intel, run: bash scripts/release_macos.sh --build-only }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
       run:
         shell: bash
-    steps:
+    steps: &build
       - uses: actions/checkout@v4
       - run: ${{ matrix.run }}
       - name: Install and open the launcher (Windows)
@@ -147,6 +165,12 @@ jobs:
           Start-Process ($entry.DisplayIcon.Trim('"'))
           Start-Sleep 20
           Get-Process nexashelf | Format-List Name, Responding, MainWindowTitle
+      - name: It says its version without a window, which its own update needs (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          EXE=$(ls "$LOCALAPPDATA"/NexaShelf/nexashelf.exe); V=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          SAID=$(node -p "require('child_process').execFileSync(process.argv[1], ['--says-version'], { encoding: 'utf8', timeout: 20000 }).trim()" "$EXE")
+          echo "It says $SAID"; [ "$SAID" = "$V" ]
       - name: Install and open the launcher (Mac)
         if: runner.os == 'macOS'
         run: |
@@ -166,9 +190,23 @@ jobs:
             echo "With the old one $old:"; pgrep -lf /Applications/Nexa; pkill nexashelf; sleep 3
           done
 
+  build-mac:
+    if: ${{ inputs.only == 'build-mac' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15-intel, run: bash scripts/release_macos.sh --build-only }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps: *build
+
   # A test build may use the test machine's own GitHub allowance, which a release build doesn't.
   old-list-mac:
-    if: ${{ !inputs.only || inputs.only == 'old-list-mac' }}
+    if: ${{ inputs.only == 'old-list-mac' }}
     strategy:
       fail-fast: false
       matrix:
@@ -258,12 +296,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15-intel, macos-15]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
       INSTALL_ID: nexajot
-    steps:
+    steps: &hidden
       - uses: actions/checkout@v4
       - shell: bash
         run: |
@@ -279,6 +317,18 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml running
           cargo test --manifest-path src-tauri/Cargo.toml keeps_unsaved_work -- --ignored --nocapture
           cargo test --manifest-path src-tauri/Cargo.toml hidden_copies -- --ignored --nocapture
+
+  hidden-copies-mac:
+    if: ${{ inputs.only == 'hidden-copies-mac' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      INSTALL_ID: nexajot
+    steps: *hidden
 
   # NexaShelf updates itself from this version to the next one.
   self-update:

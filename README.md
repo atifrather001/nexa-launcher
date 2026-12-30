@@ -33,7 +33,7 @@ cargo test
 cargo run
 ```
 
-The **Check** workflow also installs real releases on throwaway Mac and Windows machines, and clicks through the launcher itself.
+The **Check** workflow also installs real releases on throwaway Windows machines, clicks through the launcher, and has it update itself. On a Mac, run `scripts/test_on_mac.sh` and `scripts/test_self_update_on_mac.sh`. They leave the apps in Applications alone. The Mac jobs in **Check** replace real apps, so they only run on throwaway machines, when named.
 
 To make a release:
 

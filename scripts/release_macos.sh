@@ -28,6 +28,7 @@ npx --yes @tauri-apps/cli@2 build --target "$TARGET" --bundles app,dmg
 APP="$OUT/macos/NexaShelf.app"
 [[ "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")" == "$VERSION" ]] || { echo "The app has the wrong version."; exit 1; }
 codesign --verify --deep --strict "$APP"
+[[ "$("$APP/Contents/MacOS/nexashelf" --says-version)" == "$VERSION" ]] || { echo "The app doesn't say its version, which its own update needs."; exit 1; }
 for ARCH in arm64 x86_64; do lipo "$APP/Contents/MacOS/nexashelf" -verify_arch "$ARCH"; done   # some versions of lipo take one at a time
 FILE="$OUT/NexaShelf-$VERSION-macOS-universal.dmg"
 mv "$OUT"/dmg/*.dmg "$FILE"
