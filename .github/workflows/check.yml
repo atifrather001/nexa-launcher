@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: Run only this job (installs, everyone, build, replace or clicks)
+        description: Run only this job (installs, everyone, build, old-list-mac, replace or clicks)
 
 permissions:
   contents: read
@@ -146,17 +146,6 @@ jobs:
           open "/Applications/NexaShelf.app"; sleep 20; pgrep -lf "NexaShelf"
           ls ~/Library/WebKit ~/Library/Caches | grep -i nexa || true
           screencapture -x -t jpg screen.jpg && sips -Z 1000 -s formatOptions 50 screen.jpg >/dev/null && echo "PICTURE mac $(base64 -i screen.jpg | tr -d '\n')" || true
-          # With a list from a moment ago that misses the newest versions, opening it has to find them.
-          pkill nexashelf; sleep 3
-          KEPT=~/Library/Caches/com.nexasecure.launcher/releases.json
-          newest() { node -p "const l = require('$KEPT'); Object.entries(l.apps).filter(([, v]) => v.length).map(([id, v]) => id + ' ' + v[0].version).sort().join(', ')"; }
-          NOW=$(newest); echo "Newest: $NOW"; [ -n "$NOW" ]
-          node -e "
-            const l = require('$KEPT');
-            for (const v of Object.values(l.apps)) if (v.length > 1) v.shift();
-            require('fs').writeFileSync('$KEPT', JSON.stringify({ ...l, when: Math.floor(Date.now() / 1000) }));"
-          echo "Kept before opening: $(newest)"; [ "$(newest)" != "$NOW" ]
-          open "/Applications/NexaShelf.app"; sleep 20; echo "After opening: $(newest)"; [ "$(newest)" = "$NOW" ]
           # Nexa Launcher, its old name, has the same identifier. Does opening NexaShelf open NexaShelf?
           pkill nexashelf; sleep 3
           ditto "/Applications/NexaShelf.app" "/Applications/Nexa Launcher.app"
@@ -165,6 +154,33 @@ jobs:
             open "/Applications/NexaShelf.app"; sleep 8
             echo "With the old one $old:"; pgrep -lf /Applications/Nexa; pkill nexashelf; sleep 3
           done
+
+  # A test build may use the test machine's own GitHub allowance, which a release build doesn't.
+  old-list-mac:
+    if: ${{ !inputs.only || inputs.only == 'old-list-mac' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: npx --yes @tauri-apps/cli@2 build --debug --bundles app
+      - name: Open it with a list from a moment ago that misses the newest versions
+        run: |
+          KEPT=~/Library/Caches/com.nexasecure.launcher/releases.json
+          newest() { node -p "const l = require('$KEPT'); Object.entries(l.apps).filter(([, v]) => v.length).map(([id, v]) => id + ' ' + v[0].version).sort().join(', ')"; }
+          run() { src-tauri/target/debug/bundle/macos/NexaShelf.app/Contents/MacOS/nexashelf & sleep 25; }
+          uname -m; run; NOW=$(newest); echo "Newest: $NOW"; [ -n "$NOW" ]; pkill nexashelf; sleep 3
+          node -e "
+            const l = require('$KEPT');
+            for (const v of Object.values(l.apps)) if (v.length > 1) v.shift();
+            require('fs').writeFileSync('$KEPT', JSON.stringify({ ...l, when: Math.floor(Date.now() / 1000) }));"
+          echo "Kept before opening: $(newest)"; [ "$(newest)" != "$NOW" ]
+          run; echo "After opening: $(newest)"; [ "$(newest)" = "$NOW" ]
+          screencapture -x -t jpg screen.jpg && sips -Z 1000 -s formatOptions 50 screen.jpg >/dev/null && echo "PICTURE mac $(base64 -i screen.jpg | tr -d '\n')" || true
+          pkill nexashelf
 
   # NexaShelf's setup has to take the place of Nexa Launcher 0.1.1, its old name.
   replace:
