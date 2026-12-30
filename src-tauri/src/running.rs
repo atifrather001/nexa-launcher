@@ -42,17 +42,21 @@ fn look() -> System {
 
 /// The running copies of an app, without the processes that belong to another one of them.
 fn copies(system: &System, path: &Path) -> Vec<Copy> {
-    // The .app itself, or the folder the .exe is in. A program can be listed under a link
-    // to that place or under the real one.
+    // The .app itself, or the folder the .exe is in.
     let folder = if cfg!(windows) { path.parent().unwrap_or(path) } else { path };
-    let real = if cfg!(windows) { None } else { folder.canonicalize().ok() };
-    let folders = [Some(folder.to_path_buf()), real].map(|f| f.map(|f| f.to_string_lossy().to_lowercase()));
+    let real = folder.canonicalize().ok();
+    let folder = folder.to_string_lossy().to_lowercase();
+    let last = Path::new(&folder).file_name().unwrap_or_default();
     let program = path.file_name().unwrap_or_default();
     let all = system.processes();
     let ours = |p: &Process| match p.exe() {
         Some(exe) => {
-            let exe = exe.to_string_lossy().to_lowercase();
-            folders.iter().flatten().any(|f| Path::new(&exe).starts_with(f))
+            let small = exe.to_string_lossy().to_lowercase();
+            let small = Path::new(&small);
+            // A program can be listed under a link to its place, or under the real one.
+            small.starts_with(&folder)
+                || small.components().any(|c| c.as_os_str() == last)
+                    && real.as_ref().is_some_and(|real| exe.canonicalize().is_ok_and(|exe| exe.starts_with(real)))
         }
         // Windows doesn't say where another person's programs are, only their names.
         None => cfg!(windows) && p.name().eq_ignore_ascii_case(program),
