@@ -162,10 +162,13 @@ async function next() {
     const got = await invoke('install_app', { id, version, close: !!close, progress });
     if (got === 'installed') say(`${a.name} ${version} is installed.`);
     else if (got.inuse) {
-      const { by } = got.inuse, at = a.versions.findIndex((v) => v.version === a.version), to = a.versions.findIndex((v) => v.version === version);
+      const { by, open } = got.inuse, at = a.versions.findIndex((v) => v.version === a.version), to = a.versions.findIndex((v) => v.version === version);
       inUse[id] = { version: to ? version : null, what: at >= 0 && to > at ? 'Go Back' : 'Update' };
-      errors[id] = by ? `${by} is using ${a.name} in the background, so nothing was changed. If you close it, ${by} may lose its connection to ${a.name} until you open ${by} again.`
-        : `${a.name} is open, so nothing was changed. Save your work first. The button asks ${a.name} to quit.`;
+      errors[id] = [
+        open ? `${a.name} is open, so nothing was changed. Save your work first. The button asks ${a.name} to quit.`
+          : `${by} is using ${a.name} in the background, so nothing was changed.`,
+        by && `If you close it, ${by} may lose its connection to ${a.name} until you open ${by} again.`,
+      ].filter(Boolean).join(' ');
     } else {
       errors[id] = `Windows didn’t get your OK, so ${a.name} is still on ${a.version ?? 'the version it had'}. Nothing was changed.`;
       // One no ends the questions from Update All.

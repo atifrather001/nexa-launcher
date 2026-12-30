@@ -1,7 +1,8 @@
 //! Whether an app is running, which program started it, and closing it.
 //! An app with a window is only ever asked to quit, as its own menu would, so
-//! that it can ask about unsaved work and stay. Only copies without any window
-//! that another program started, as Claude does with NexaJot, are ended.
+//! that it can ask about unsaved work and stay. Only what has no window is ended:
+//! copies that another program started, as Claude does with NexaJot, and on Windows
+//! what stays near the clock after its windows have closed.
 
 use serde::Serialize;
 use std::{
@@ -13,7 +14,9 @@ use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, Updat
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct InUse {
-    /// The program that runs it without a window. None if the app itself is open.
+    /// The app itself is open, and may have unsaved work.
+    pub open: bool,
+    /// The program that runs a copy without a window.
     pub by: Option<String>,
 }
 
@@ -26,8 +29,9 @@ struct Copy {
 
 pub fn in_use(path: &Path) -> Option<InUse> {
     let copies = copies(&look(), path);
-    let hidden = copies.iter().all(|c| !c.shown && c.by.is_some());
-    copies.into_iter().next().map(|c| InUse { by: c.by.filter(|_| hidden) })
+    let by = copies.iter().filter(|c| !c.shown).find_map(|c| c.by.clone());
+    let open = copies.iter().any(|c| c.shown || c.by.is_none());
+    (!copies.is_empty()).then_some(InUse { open, by })
 }
 
 fn look() -> System {
@@ -115,9 +119,17 @@ pub fn close(path: &Path, name: &str) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(300));
         }
     };
-    for copy in copies(&look(), path).iter().filter(|c| c.shown) {
+    // More than once, because what an app started can outlive it for a moment.
+    for _ in 0..3 {
+        let left = copies(&look(), path);
+        let Some(copy) = left.iter().find(|c| c.shown) else { break };
         ask_to_quit(copy.pid);
-        if !gone(20, Some(copy.pid)) {
+        if !gone(if cfg!(windows) { 5 } else { 20 }, Some(copy.pid)) && only_in_background(copy.pid) {
+            if let Some(p) = look().process(copy.pid) {
+                p.kill();
+            }
+        }
+        if !gone(5, Some(copy.pid)) {
             return Err(still_open(copy.pid, name));
         }
     }
@@ -130,7 +142,7 @@ pub fn close(path: &Path, name: &str) -> Result<(), String> {
             return Err(format!("{name} was opened again. Close it, then try again."));
         }
         by = first.by.clone();
-        if by.is_none() {
+        if by.is_none() && !left.iter().all(|c| only_in_background(c.pid)) {
             return Err(format!("{name} is running in the background. Quit it, or restart this computer, then try again."));
         }
         end(&system, &left, path);
@@ -217,71 +229,78 @@ fn is_shown(pid: Pid, windows: &HashMap<u32, bool>) -> bool {
     windows.contains_key(&pid.as_u32())
 }
 
-/// Closes its windows as their X would. If it then only runs in the background, asks
-/// it to end the way Windows does before an update. The app can refuse both.
+/// Closes its windows as their X would. If it then only runs in the background, tells
+/// it to end the way Windows does when a person signs out. The app can refuse both.
 #[cfg(windows)]
 fn ask_to_quit(pid: Pid) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsWindowVisible, PostMessageW, SendMessageTimeoutW, ENDSESSION_CLOSEAPP, SMTO_ABORTIFHUNG, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION,
+    };
+    for window in windows_of(pid) {
+        // SAFETY: plain calls. Windows ignores a window that has gone.
+        unsafe {
+            if IsWindowVisible(window) != 0 {
+                PostMessageW(window, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+    // A window that's still there may be asking about unsaved work.
+    let until = Instant::now() + Duration::from_secs(8);
+    while with_windows().get(&pid.as_u32()) == Some(&true) {
+        if Instant::now() > until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    // Time to save and end by itself.
+    std::thread::sleep(Duration::from_secs(3));
+    let tell = |message, first| {
+        windows_of(pid).into_iter().all(|window| {
+            let mut answer = 0;
+            // SAFETY: `answer` outlives the call.
+            let heard = unsafe { SendMessageTimeoutW(window, message, first, ENDSESSION_CLOSEAPP as isize, SMTO_ABORTIFHUNG, 2000, &mut answer) };
+            heard == 0 || answer != 0 || message == WM_ENDSESSION
+        })
+    };
+    let agreed = tell(WM_QUERYENDSESSION, 0);
+    tell(WM_ENDSESSION, agreed as usize);
+}
+
+#[cfg(windows)]
+fn windows_of(pid: Pid) -> Vec<windows_sys::Win32::Foundation::HWND> {
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM},
-        UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE},
+        UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId},
     };
-    unsafe extern "system" fn each(window: HWND, pid: LPARAM) -> i32 {
-        // SAFETY: plain calls with a window that Windows just gave.
+    unsafe extern "system" fn each(window: HWND, found: LPARAM) -> i32 {
+        // SAFETY: `found` is the pair below, which outlives EnumWindows.
         unsafe {
+            let (pid, list) = &mut *(found as *mut (u32, Vec<HWND>));
             let mut owner = 0;
             GetWindowThreadProcessId(window, &mut owner);
-            if owner == pid as u32 && IsWindowVisible(window) != 0 {
-                PostMessageW(window, WM_CLOSE, 0, 0);
+            if owner == *pid {
+                list.push(window);
             }
         }
         1
     }
+    let mut found = (pid.as_u32(), Vec::new());
     // SAFETY: the callback only runs during this call.
-    unsafe { EnumWindows(Some(each), pid.as_u32() as LPARAM) };
-    for _ in 0..16 {
-        std::thread::sleep(Duration::from_millis(500));
-        match with_windows().get(&pid.as_u32()) {
-            None => return,
-            Some(true) => {}
-            Some(false) => break,
-        }
-    }
-    // A window that's still there may be asking about unsaved work.
-    if with_windows().get(&pid.as_u32()) == Some(&false) {
-        end_session(pid.as_u32());
-    }
+    unsafe { EnumWindows(Some(each), &raw mut found as LPARAM) };
+    found.1
 }
 
+/// Its windows have closed and it only stays near the clock, like NexaJot. Its own
+/// setup would end it too. Not if it's another person's, which has no known path.
 #[cfg(windows)]
-fn end_session(pid: u32) {
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, FILETIME},
-        System::{
-            RestartManager::{RmEndSession, RmRegisterResources, RmShutdown, RmStartSession, CCH_RM_SESSION_KEY, RM_UNIQUE_PROCESS},
-            Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
-        },
-    };
-    // SAFETY: every pointer is to a local that outlives the call, and both handles are closed once.
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return;
-        }
-        let mut times: [FILETIME; 4] = std::mem::zeroed();
-        let [started, ended, kernel, user] = &mut times;
-        let known = GetProcessTimes(process, started, ended, kernel, user) != 0;
-        CloseHandle(process);
-        let (mut session, mut key) = (0, [0u16; CCH_RM_SESSION_KEY as usize + 1]);
-        if !known || RmStartSession(&mut session, 0, key.as_mut_ptr()) != 0 {
-            return;
-        }
-        let one = RM_UNIQUE_PROCESS { dwProcessId: pid, ProcessStartTime: times[0] };
-        if RmRegisterResources(session, 0, std::ptr::null(), 1, &one, 0, std::ptr::null()) == 0 {
-            const DONT_FORCE: u32 = 0;
-            RmShutdown(session, DONT_FORCE, None);
-        }
-        RmEndSession(session);
-    }
+fn only_in_background(pid: Pid) -> bool {
+    with_windows().get(&pid.as_u32()) != Some(&true) && look().process(pid).is_some_and(|p| p.exe().is_some())
+}
+
+/// On a Mac, Quit is all it takes, with or without a window.
+#[cfg(not(windows))]
+fn only_in_background(_: Pid) -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -322,6 +341,25 @@ mod tests {
         assert_eq!(in_use(Path::new("/nowhere/App.app/x.exe")), None);
     }
 
+    /// An app that asks about unsaved work, in REFUSES, stays open:
+    /// REFUSES=/tmp/Refuses.app cargo test keeps_unsaved_work -- --ignored
+    #[test]
+    #[ignore]
+    #[cfg(any(target_os = "macos", windows))]
+    fn keeps_unsaved_work() {
+        let path = std::path::PathBuf::from(std::env::var("REFUSES").expect("REFUSES"));
+        let mut open = std::process::Command::new(if cfg!(windows) { path.clone() } else { path.join("Contents/MacOS/Refuses") }).spawn().unwrap();
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(in_use(&path).is_some_and(|u| u.open));
+        let started = Instant::now();
+        let result = close(&path, "Refuses");
+        println!("{result:?} after {:?}", started.elapsed());
+        let alive = open.try_wait().unwrap().is_none();
+        open.kill().unwrap();
+        assert!(result.unwrap_err().contains("unsaved work"));
+        assert!(alive, "it was ended although it said no");
+    }
+
     /// A stand-in for Claude, which starts an app without a window.
     #[test]
     #[cfg(unix)]
@@ -342,7 +380,7 @@ mod tests {
             started
         };
         let mut claude = start(r#""$1" 60 & "$1" 61 & wait; sleep 60"#);
-        assert_eq!(in_use(&app), Some(InUse { by: Some("Claude".into()) }));
+        assert_eq!(in_use(&app), Some(InUse { open: false, by: Some("Claude".into()) }));
         close(&app, "App").unwrap();
         assert_eq!(in_use(&app), None);
         assert!(claude.try_wait().unwrap().is_none(), "the program that started them goes on");
@@ -358,7 +396,7 @@ mod tests {
         // Started by the person: not a hidden copy, so it's never ended.
         let mut mine = Command::new(app.join("app")).arg("60").spawn().unwrap();
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(in_use(&app), Some(InUse { by: None }));
+        assert_eq!(in_use(&app), Some(InUse { open: true, by: None }));
         assert!(close(&app, "App").is_err());
         assert!(mine.try_wait().unwrap().is_none());
         mine.kill().unwrap();

@@ -505,15 +505,20 @@ mod tests {
             running::in_use(&path).is_some()
         });
         assert!(open, "{} didn't open", app.name);
-        std::thread::sleep(Duration::from_secs(5));
+        // Some show a picture first, and their own window after it.
+        std::thread::sleep(Duration::from_secs(20));
         assert!(running::in_use(&path).is_some(), "{} didn't stay open", app.name);
-        assert_eq!(install(new), Ok(Outcome::InUse(InUse { by: None })));
+        assert_eq!(install(new), Ok(Outcome::InUse(InUse { open: true, by: None })));
         println!("{} opens, and isn't replaced while it's open", app.name);
 
         // Close and Update, with nothing unsaved in it.
         let started = Instant::now();
         let result = install_it(new, true);
         println!("{} close and update: {result:?} after {:?}", app.name, started.elapsed());
+        if result.is_err() && cfg!(windows) {
+            let list = "Get-Process | ? MainWindowTitle | select Id,Name,MainWindowTitle,Path | fl; Get-CimInstance Win32_Process | ? ExecutablePath -like '*Nexa*' | select ProcessId,ParentProcessId,CommandLine | fl";
+            let _ = Command::new("powershell").args(["-Command", list]).status();
+        }
         assert_eq!(result, Ok(Outcome::Installed));
         assert_eq!(find().unwrap().version.as_deref(), Some(new.version.as_str()));
         let _ = opened.kill();
@@ -553,7 +558,7 @@ mod tests {
             let alive = claude.try_wait().unwrap().is_none();
             let _ = claude.kill();
             std::thread::sleep(Duration::from_secs(1));
-            assert_eq!(seen, Ok(Outcome::InUse(InUse { by: Some("Claude".into()) })));
+            assert_eq!(seen, Ok(Outcome::InUse(InUse { open: false, by: Some("Claude".into()) })));
             assert!(alive, "the program that started it was closed too");
             if how == "once" {
                 assert_eq!(closed, Ok(Outcome::Installed));
