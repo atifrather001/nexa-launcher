@@ -16,10 +16,9 @@ mkdir -p "$T/Refuses.app/Contents/MacOS"
 swiftc scripts/refuses/Refuses.swift -o "$T/Refuses.app/Contents/MacOS/Refuses"
 REFUSES="$T/Refuses.app" test_it keeps_unsaved_work -- --ignored --nocapture
 
-# A copy of NexaJot, run by a copy of Node.js that is named Claude.
+# A copy of NexaJot, run by a small program that is named Claude.
 ditto "/Applications/NexaJot by NexaSecureAI.app" "$T/NexaJot.app"
 mkdir -p "$T/Claude.app/Contents/MacOS"
-cp "$(node -p process.execPath)" "$T/Claude.app/Contents/MacOS/Claude"
-"$T/Claude.app/Contents/MacOS/Claude" --version
+swiftc scripts/stand_in/Claude.swift -o "$T/Claude.app/Contents/MacOS/Claude"
 COPY="$T/NexaJot.app" STAND_IN="$T/Claude.app/Contents/MacOS/Claude" test_it closes_a_copy -- --ignored --nocapture
 echo "All tests passed. The copies are in $T."
