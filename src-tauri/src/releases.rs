@@ -1,9 +1,18 @@
-//! What GitHub has for each app. GitHub allows 60 of these requests an hour
-//! without signing in, so answers are kept and only asked for again on a check.
+//! What GitHub has for each app. It gives the details of a release 60 times an
+//! hour without signing in, for all computers behind one internet connection.
+//! Its web pages aren't limited like that, and name an app's newest version. So
+//! a check asks for that first, and for the details only if the version is new.
 
-use crate::catalog::{fits, App, Computer, CATALOG};
+use crate::catalog::{fits, Computer, CATALOG};
 use serde::{Deserialize, Serialize};
-use std::{cmp::Ordering, collections::HashMap, fs, path::Path, sync::LazyLock, time::Duration};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+    sync::LazyLock,
+    time::Duration,
+};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Version {
@@ -24,9 +33,14 @@ pub struct Version {
 pub struct Found {
     pub when: u64,
     pub apps: HashMap<String, Vec<Version>>,
-    /// Apps whose last check failed. What was found before is kept.
-    #[serde(default)]
-    pub failed: Vec<String>,
+    /// Apps that GitHub was asked about since the launcher was opened, and that
+    /// it answered for the last time. Any other list may be old. Never kept on
+    /// disk, so that every start begins with none.
+    #[serde(skip)]
+    pub fresh: HashSet<String>,
+    /// Why the last check of an app failed. What was found before is kept.
+    #[serde(skip)]
+    pub failed: HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +81,30 @@ pub fn open(url: &str) -> Result<impl std::io::Read, ureq::Error> {
     Ok(agent(config).get(url).call()?.into_body().into_reader())
 }
 
+fn reason(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::StatusCode(403 | 429) => "GitHub's hourly limit was reached. Try again in an hour.".into(),
+        ureq::Error::StatusCode(404) => "not found".into(),
+        _ => "GitHub couldn't be reached. Check your internet connection.".into(),
+    }
+}
+
+/// The newest version, from where GitHub's page for it leads. None if there is none.
+fn latest(repo: &str) -> Result<Option<String>, String> {
+    static LOOK: LazyLock<ureq::Agent> = LazyLock::new(|| agent(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).max_redirects(0)));
+    let mut url = format!("https://github.com/{}/{repo}/releases/latest", CATALOG.owner);
+    for _ in 0..4 {
+        let answer = LOOK.head(&url).call().map_err(reason)?;
+        let Some(next) = answer.headers().get("location").and_then(|l| l.to_str().ok()) else { break };
+        if let Some((_, tag)) = next.split_once("/releases/tag/") {
+            return Ok(Some(tag.trim_start_matches('v').into()));
+        }
+        url = next.into(); // a repository that was renamed
+    }
+    Ok(None)
+}
+
+/// Every release with its files. This is what GitHub limits.
 fn get(repo: &str) -> Result<Vec<Release>, String> {
     let url = format!("https://api.github.com/repos/{}/{repo}/releases?per_page=50", CATALOG.owner);
     let ask = AGENT.get(&url).header("Accept", "application/vnd.github+json");
@@ -76,11 +114,7 @@ fn get(repo: &str) -> Result<Vec<Release>, String> {
         Ok(token) => ask.header("Authorization", format!("Bearer {token}")),
         Err(_) => ask,
     };
-    let mut answer = ask.call().map_err(|e| match e {
-        ureq::Error::StatusCode(403 | 429) => "GitHub's hourly limit was reached. Try again in an hour.".to_string(),
-        ureq::Error::StatusCode(404) => "not found".to_string(),
-        _ => "GitHub couldn't be reached. Check your internet connection.".to_string(),
-    })?;
+    let mut answer = ask.call().map_err(reason)?;
     answer.body_mut().read_json().map_err(|_| "GitHub's answer couldn't be read.".to_string())
 }
 
@@ -105,43 +139,60 @@ fn versions(releases: Vec<Release>, file: &str) -> Vec<Version> {
     found
 }
 
-/// Asks GitHub about every app that runs here. Err only if nothing was reached.
-pub fn check(computer: Computer, before: Found) -> Result<Found, String> {
-    let apps: Vec<(&App, &str)> = CATALOG.apps.iter().filter_map(|a| Some((a, a.file(computer)?))).collect();
-    let answers: Vec<_> = std::thread::scope(|scope| {
-        let tasks: Vec<_> = apps.iter().map(|(app, file)| scope.spawn(move || get(&app.repo).map(|r| versions(r, file)))).collect();
-        tasks.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("The check stopped unexpectedly.".into()))).collect()
-    });
-    merge(before, apps.iter().map(|(a, _)| a.id.clone()).zip(answers).collect())
+type Answer = Result<Vec<Version>, String>;
+
+/// One app's versions as they are now. With `full` it reads the details again even
+/// if the version isn't new, in case a file was replaced.
+fn ask(file: &str, known: &[Version], full: bool, latest: impl Fn() -> Result<Option<String>, String>, get: impl Fn() -> Result<Vec<Release>, String>) -> Answer {
+    let nothing_new = || known.first().is_some_and(|v| latest().is_ok_and(|now| now.as_ref() == Some(&v.version)));
+    if !full && nothing_new() {
+        return Ok(known.to_vec());
+    }
+    match get() {
+        Ok(releases) => Ok(versions(releases, file)),
+        Err(_) if full && nothing_new() => Ok(known.to_vec()),
+        Err(why) => Err(why),
+    }
 }
 
-fn merge(before: Found, answers: Vec<(String, Result<Vec<Version>, String>)>) -> Result<Found, String> {
-    if let Some(Err(why)) = answers.iter().map(|(_, a)| a).find(|a| a.is_err()).filter(|_| answers.iter().all(|(_, a)| a.is_err())) {
-        return Err(why.clone());
-    }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let mut found = Found { when: now, ..before };
-    found.failed.clear();
-    for (id, answer) in answers {
-        match answer {
-            Ok(list) => drop(found.apps.insert(id, list)),
-            Err(_) => found.failed.push(id),
+/// Asks GitHub about every app that runs here, or only one.
+pub fn check(computer: Computer, known: &Found, only: Option<&str>, full: bool) -> Vec<(String, Answer)> {
+    let apps = CATALOG.apps.iter().filter(|a| only.is_none_or(|id| a.id == id));
+    std::thread::scope(|scope| {
+        let tasks: Vec<_> = apps
+            .filter_map(|app| {
+                let (file, had) = (app.file(computer)?, known.apps.get(&app.id).map_or(&[][..], |l| l));
+                Some((app, scope.spawn(move || ask(file, had, full, || latest(&app.repo), || get(&app.repo)))))
+            })
+            .collect();
+        tasks.into_iter().map(|(app, t)| (app.id.clone(), t.join().unwrap_or_else(|_| Err("The check stopped unexpectedly.".into())))).collect()
+    })
+}
+
+impl Found {
+    pub fn take(&mut self, answers: Vec<(String, Answer)>, everything: bool) {
+        if everything && answers.iter().any(|(_, a)| a.is_ok()) {
+            self.when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        }
+        for (id, answer) in answers {
+            match answer {
+                Ok(list) => {
+                    self.failed.remove(&id);
+                    self.fresh.insert(id.clone());
+                    self.apps.insert(id, list);
+                }
+                Err(why) => {
+                    self.fresh.remove(&id);
+                    self.failed.insert(id, why);
+                }
+            }
         }
     }
-    Ok(found)
 }
 
 /// The launcher's own newest version, if one has been published.
-pub fn newest_launcher(repo: &str) -> Result<Option<(String, String)>, String> {
-    match get(repo) {
-        Ok(list) => Ok(list
-            .into_iter()
-            .filter(|r| !r.draft && !r.prerelease)
-            .map(|r| (r.tag_name.trim_start_matches('v').to_string(), r.html_url))
-            .max_by(|a, b| compare(&a.0, &b.0))),
-        Err(why) if why == "not found" => Ok(None),
-        Err(why) => Err(why),
-    }
+pub fn newest_launcher(repo: &str) -> Result<Option<String>, String> {
+    latest(repo).or_else(|why| if why == "not found" { Ok(None) } else { Err(why) })
 }
 
 pub fn load(file: &Path) -> Found {
@@ -189,13 +240,57 @@ mod tests {
         assert_eq!(list[1].digest.as_deref(), Some("sha256:ab"));
     }
 
+    fn list(n: &str) -> Vec<Version> {
+        vec![Version { version: n.into(), date: String::new(), size: 0, file: String::new(), digest: None, page: String::new(), url: String::new() }]
+    }
+
+    fn release(tag: &str) -> Vec<Release> {
+        let json = format!(r#"[{{"tag_name":"v{tag}","html_url":"p","draft":false,"prerelease":false,"published_at":null,"assets":[{{"name":"A-{tag}.dmg","size":1,"browser_download_url":"u","digest":null}}]}}]"#);
+        serde_json::from_str(&json).unwrap()
+    }
+
+    /// On Dec 29, 2026 a list kept since the afternoon brought eight apps an old version.
     #[test]
-    fn one_failure_keeps_what_was_known() {
-        let v = |n: &str| vec![Version { version: n.into(), date: String::new(), size: 0, file: String::new(), digest: None, page: String::new(), url: String::new() }];
-        let before = Found { when: 5, apps: HashMap::from([("a".into(), v("1.0")), ("b".into(), v("1.0"))]), failed: vec![] };
-        let now = merge(before.clone(), vec![("a".into(), Ok(v("2.0"))), ("b".into(), Err("x".into()))]).unwrap();
-        assert_eq!((now.apps["a"][0].version.as_str(), now.apps["b"][0].version.as_str()), ("2.0", "1.0"));
-        assert_eq!(now.failed, ["b"]);
-        assert!(merge(before, vec![("a".into(), Err("x".into()))]).is_err());
+    fn an_old_list_gives_way_to_a_new_version() {
+        let now = ask("A-*.dmg", &list("1.2.0"), false, || Ok(Some("1.2.1".into())), || Ok(release("1.2.1"))).unwrap();
+        assert_eq!(now[0].version, "1.2.1");
+    }
+
+    #[test]
+    fn a_kept_list_is_not_fresh() {
+        let mut found = Found::default();
+        found.take(vec![("a".into(), Ok(list("1.0")))], true);
+        assert!(found.fresh.contains("a"));
+        let again: Found = serde_json::from_slice(&serde_json::to_vec(&found).unwrap()).unwrap();
+        assert!(again.fresh.is_empty() && again.apps.contains_key("a"));
+        // As 0.2.0 and older kept it.
+        assert!(serde_json::from_str::<Found>(r#"{"when":5,"apps":{},"failed":["a"]}"#).unwrap().failed.is_empty());
+    }
+
+    #[test]
+    fn details_are_only_asked_for_when_needed() {
+        let never = || -> Result<Vec<Release>, String> { panic!("asked for the details") };
+        assert_eq!(ask("A-*.dmg", &list("1.0"), false, || Ok(Some("1.0".into())), never).unwrap(), list("1.0"));
+        // Out of requests: the known list will do if it's still the newest, and only then.
+        let limit = || Err("limit".to_string());
+        assert_eq!(ask("A-*.dmg", &list("1.0"), true, || Ok(Some("1.0".into())), limit).unwrap(), list("1.0"));
+        assert_eq!(ask("A-*.dmg", &list("1.0"), true, || Ok(Some("1.1".into())), limit), Err("limit".into()));
+        assert_eq!(ask("A-*.dmg", &list("1.0"), false, || Err("offline".into()), limit), Err("limit".into()));
+        assert_eq!(ask("A-*.dmg", &[], false, || Ok(None), || Ok(release("1.0"))).unwrap()[0].version, "1.0");
+    }
+
+    #[test]
+    fn a_failure_keeps_what_was_known_but_not_as_fresh() {
+        let mut found = Found { when: 5, ..Default::default() };
+        found.take(vec![("a".into(), Ok(list("1.0"))), ("b".into(), Ok(list("1.0")))], true);
+        found.take(vec![("a".into(), Ok(list("2.0"))), ("b".into(), Err("x".into()))], true);
+        assert_eq!((found.apps["a"][0].version.as_str(), found.apps["b"][0].version.as_str()), ("2.0", "1.0"));
+        assert!(found.fresh.contains("a") && !found.fresh.contains("b"));
+        assert_eq!(found.failed["b"], "x");
+        found.when = 5;
+        found.take(vec![("a".into(), Err("x".into())), ("b".into(), Err("x".into()))], true);
+        assert!(found.when == 5 && found.fresh.is_empty());
+        found.take(vec![("a".into(), Ok(list("2.0")))], false);
+        assert_eq!(found.when, 5);
     }
 }

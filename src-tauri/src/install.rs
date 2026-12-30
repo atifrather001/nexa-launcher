@@ -459,7 +459,8 @@ mod tests {
     #[test]
     #[ignore]
     fn real_download() {
-        let found = releases::check(crate::catalog::Computer::MacArm, Default::default()).unwrap();
+        let mut found = releases::Found::default();
+        found.take(releases::check(crate::catalog::Computer::MacArm, &found, None, true), true);
         let mut v = found.apps["nexadownloader"][0].clone();
         let folder = temp("download");
         let file = folder.join("f");
@@ -486,7 +487,8 @@ mod tests {
         let app = crate::catalog::find(&std::env::var("INSTALL_ID").expect("INSTALL_ID")).unwrap();
         let find = || crate::installed::find(std::slice::from_ref(app)).remove(0);
         assert!(find().is_none(), "{} is already installed here, and this test would replace it", app.name);
-        let found = releases::check(crate::catalog::Computer::this(), Default::default()).unwrap();
+        let mut found = releases::Found::default();
+        found.take(releases::check(crate::catalog::Computer::this(), &found, None, true), true);
         let versions = &found.apps[&app.id];
         let (new, old) = (&versions[0], versions.get(1).unwrap_or(&versions[0]));
         let install = |v: &Version| install(app, v, find().as_ref(), &temp("install"), 0, |_| ());
@@ -532,7 +534,8 @@ mod tests {
         let app = crate::catalog::find(&std::env::var("INSTALL_ID").expect("INSTALL_ID")).unwrap();
         let find = || crate::installed::find(std::slice::from_ref(app)).remove(0);
         assert!(find().is_none(), "{} is already installed here, and this test would replace it", app.name);
-        let found = releases::check(crate::catalog::Computer::Windows, Default::default()).unwrap();
+        let mut found = releases::Found::default();
+        found.take(releases::check(crate::catalog::Computer::Windows, &found, None, true), true);
         let versions = &found.apps[&app.id];
         let (new, old) = (&versions[0], versions.get(1).unwrap_or(&versions[0]));
 
@@ -568,7 +571,8 @@ mod tests {
         let find = || crate::installed::find(std::slice::from_ref(app)).remove(0);
         let before = find().unwrap();
         assert!(before.for_everyone);
-        let found = releases::check(crate::catalog::Computer::Windows, Default::default()).unwrap();
+        let mut found = releases::Found::default();
+        found.take(releases::check(crate::catalog::Computer::Windows, &found, None, true), true);
         let result = install(app, &found.apps[&app.id][1], Some(&before), &temp("refused"), 0, |_| ());
         println!("refused: {result:?}");
         assert_ne!(result, Ok(Outcome::Installed));

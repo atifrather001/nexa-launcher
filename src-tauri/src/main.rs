@@ -47,7 +47,9 @@ struct Row {
     for_everyone: bool,
     update: bool,
     pinned: bool,
-    failed: bool,
+    /// GitHub was asked since the launcher was opened, so the list isn't old.
+    fresh: bool,
+    failed: Option<String>,
     versions: Vec<Version>,
 }
 
@@ -81,7 +83,8 @@ fn list(found: &Found, pins: &BTreeSet<String>) -> List {
                 version,
                 update,
                 pinned,
-                failed: found.failed.contains(&app.id),
+                fresh: app.file(computer).is_none() || found.fresh.contains(&app.id),
+                failed: found.failed.get(&app.id).cloned(),
                 versions,
             }
         })
@@ -99,17 +102,17 @@ fn show(known: State<Known>, pins: State<Pinned>) -> List {
     list(&known.0.lock().unwrap(), &pins.0.lock().unwrap())
 }
 
-/// Asks GitHub for the newest versions.
+/// Asks GitHub for the newest versions, of every app or only one.
 #[tauri::command(async)]
-fn check(app: AppHandle, known: State<Known>, pins: State<Pinned>) -> Result<List, String> {
+fn check(app: AppHandle, id: Option<&str>, full: bool, known: State<Known>, pins: State<Pinned>) -> List {
     let before = known.0.lock().unwrap().clone();
-    let found = releases::check(Computer::this(), before)?;
+    let answers = releases::check(Computer::this(), &before, id, full);
+    let mut found = known.0.lock().unwrap();
+    found.take(answers, id.is_none());
     if let Some(file) = kept(&app) {
         releases::save(&file, &found);
     }
-    let result = list(&found, &pins.0.lock().unwrap());
-    *known.0.lock().unwrap() = found;
-    Ok(result)
+    list(&found, &pins.0.lock().unwrap())
 }
 
 fn pins_file(app: &AppHandle) -> Option<PathBuf> {
@@ -175,7 +178,7 @@ struct SelfCheck {
 
 #[tauri::command(async)]
 fn check_launcher(app: AppHandle) -> Result<SelfCheck, String> {
-    let newest = releases::newest_launcher(REPO)?.map(|(version, _)| version);
+    let newest = releases::newest_launcher(REPO)?;
     let update = newest.as_ref().is_some_and(|v| releases::compare(v, &app.package_info().version.to_string()).is_gt());
     Ok(SelfCheck { newest, update })
 }
@@ -275,8 +278,12 @@ mod tests {
     #[ignore]
     fn live() {
         for (computer, count) in [(Computer::MacArm, 10), (Computer::MacIntel, 7), (Computer::Windows, 10)] {
-            let found = releases::check(computer, Found::default()).unwrap();
-            assert_eq!(found.failed, Vec::<String>::new());
+            let mut found = Found::default();
+            found.take(releases::check(computer, &found, None, false), true);
+            assert!(found.failed.is_empty(), "{:?}", found.failed);
+            // Again, now that it knows the newest: this uses none of GitHub's hourly requests.
+            let again = releases::check(computer, &found, None, false);
+            assert!(again.iter().all(|(id, a)| a.as_ref() == Ok(&found.apps[id])));
             assert_eq!(found.apps.values().filter(|v| !v.is_empty()).count(), count);
             if let Ok(folder) = std::env::var("LIVE_LISTS") {
                 std::env::set_var("LAUNCHER_AS", ["mac-arm", "mac-intel", "windows"][computer as usize]);

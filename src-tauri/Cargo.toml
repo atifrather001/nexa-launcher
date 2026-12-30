@@ -1,6 +1,6 @@
 [package]
 name = "nexashelf"
-version = "0.2.0"
+version = "0.2.1"
 description = "Lists, opens and checks for updates to the Nexa apps"
 authors = ["NexaSecure Cloud and AI Inc."]
 license = "MIT"

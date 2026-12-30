@@ -3,8 +3,8 @@ const $ = (s) => document.querySelector(s), dlg = $('#dlg');
 const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const icon = (n) => `<svg aria-hidden="true"><use href="#${n}"/></svg>`;
 
-let info = {}, data = { checked: 0, apps: [], games: [] }, tab = 'all', query = '', checking = false, problem = '';
-const jobs = {}, errors = {}, queue = []; // by app id; queue holds [id, version, whether it came from Update All]
+let info = {}, data = { checked: 0, apps: [], games: [] }, tab = 'all', query = '', checking = null;
+const jobs = {}, errors = {}, queue = []; // by app id; queue holds [id, version or null for the newest, whether it came from Update All]
 let running = false;
 const SET = { every: '6', games: true, off: true, table: false };
 try { Object.assign(SET, JSON.parse(localStorage.settings)); } catch {}
@@ -21,7 +21,9 @@ function state(a) {
     if (a.pinned) return `Staying on ${esc(a.version ?? 'this version')}`;
     if (!a.version) return `Installed, version unknown${n ? `. Newest is ${esc(n.version)}` : ''}`;
     if (a.update) return `${esc(a.version)} installed, <span class="new">${esc(n.version)} is out</span>`;
-    return n ? `<span class="good">${esc(a.version)}, up to date</span>` : `${esc(a.version)} installed`;
+    // Only a list from now can say that. One kept from before may miss a new version.
+    return !n ? `${esc(a.version)} installed` : a.fresh ? `<span class="good">${esc(a.version)}, up to date</span>`
+      : `${esc(a.version)} installed, ${checking ? 'checking…' : a.failed ? 'couldn’t check for a newer one' : 'not checked for a newer one'}`;
   }
   if (a.unavailable) return '';
   return n ? `Version ${esc(n.version)}, ${size(n.size)}` : checking ? 'Checking…' : a.failed ? 'Couldn’t check this one' : data.checked ? 'No download yet' : 'Not checked yet';
@@ -44,18 +46,22 @@ function draw() {
   $('#tabs').innerHTML = Object.entries(TABS).map(([k, [n, t]]) => `<button data-do="tab" data-id="${k}" aria-pressed="${tab === k}">${n}<b>${data.apps.filter(t).length}</b></button>`).join('');
   const other = SET.table ? 'Show as a grid' : 'Show as a table';
   $('#vw').innerHTML = icon(SET.table ? 'gr' : 'li'); $('#vw').title = other; $('#vw').setAttribute('aria-label', other);
-  $('#chk').disabled = checking; $('#chk').textContent = checking ? 'Checking…' : 'Check for Updates';
+  $('#chk').disabled = !!checking; $('#chk').textContent = checking ? 'Checking…' : 'Check for Updates';
 
-  const updates = data.apps.filter((a) => a.update), failed = data.apps.filter((a) => a.failed), band = $('#band');
+  const have = data.apps.filter((a) => a.installed), updates = data.apps.filter((a) => a.update), failed = data.apps.filter((a) => a.failed), band = $('#band');
+  const names = (apps) => apps.map((a) => esc(a.name)).join(', ');
   const last = data.checked ? `Last checked ${new Date(data.checked * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.` : '';
-  const known = data.apps.some((a) => a.installed);
-  const missed = failed.length ? ` Couldn’t check ${failed.map((a) => esc(a.name)).join(', ')}.` : '';
-  band.className = updates.length || problem ? 'band' : 'band calm';
-  band.innerHTML = `<p>${problem ? `<b>Couldn’t check for updates.</b> ${esc(problem)} ${last}`
-    : updates.length ? `<b>${updates.length} ${updates.length > 1 ? 'updates are' : 'update is'} ready:</b> ${updates.map((a) => esc(a.name)).join(', ')}.${missed}`
-    : checking ? 'Checking for updates…'
-    : !data.checked ? 'Press Check for Updates to see the newest versions.'
-    : `<b>${!known ? 'None of your Nexa apps are installed here yet.' : failed.length ? 'No updates found.' : 'Everything you have is up to date.'}</b>${missed} ${last}`}</p>${updates.length ? `<button class="up" data-do="all" ${updates.every((a) => jobs[a.id]) ? 'disabled' : ''}>Update All</button>` : ''}`;
+  const none = failed.length && !data.apps.some((a) => a.fresh && !a.unavailable); // GitHub answered for no app at all
+  const missed = none || checking ? '' : failed.length ? ` Couldn’t check ${names(failed)}.` : '';
+  const silent = have.filter((a) => !a.version && !a.pinned && newest(a));
+  const unsure = silent.map((a) => ` ${esc(a.name)} doesn’t say which version it is, so it isn’t updated for you. Its newest is ${esc(newest(a).version)}, under Versions.`).join('');
+  const old = have.some((a) => !a.fresh);
+  band.className = updates.length || none ? 'band' : 'band calm';
+  band.innerHTML = `<p>${checking ? 'Checking for updates…'
+    : none ? `<b>Couldn’t check for updates.</b> ${esc(failed[0].failed)} ${last}`
+    : updates.length ? `<b>${updates.length} ${updates.length > 1 ? 'updates are' : 'update is'} ready:</b> ${names(updates)}.${missed}${unsure}`
+    : !data.checked || old && !failed.length ? `Press Check for Updates to see the newest versions. ${last}`
+    : `<b>${!have.length ? 'None of your Nexa apps are installed here yet.' : old || silent.length ? 'No updates found.' : 'Everything you have is up to date.'}</b>${missed}${unsure} ${last}`}</p>${updates.length ? `<button class="up" data-do="all" ${checking || updates.every((a) => jobs[a.id]) ? 'disabled' : ''}>Update All</button>` : ''}`;
 
   const q = query.trim().toLowerCase(), hit = (a) => !q || `${a.name} ${a.desc}`.toLowerCase().includes(q);
   const runs = (a) => a.installed || !a.unavailable;
@@ -94,7 +100,7 @@ function versions(a) {
   };
   show(`<div class="hd"><h2>${esc(a.name)} versions</h2>${X}</div>
 ${a.pinned ? `<div class="row"><span>Staying on ${esc(a.version ?? 'this version')}. Updates are off for this app.</span><button class="go" data-do="unpin" data-id="${a.id}">Allow updates</button></div>` : ''}
-${a.versions.map((v, i) => `<div class="row"><span><b>${esc(v.version)}</b>${i ? '' : ' (newest)'}<small>${v.date ? `${date(v.date)}, ` : ''}${size(v.size)}</small></span>${jobs[a.id] ? '' : button(v, i)}</div>`).join('')}
+${a.versions.map((v, i) => `<div class="row"><span><b>${esc(v.version)}</b>${i || !a.fresh ? '' : ' (newest)'}<small>${v.date ? `${date(v.date)}, ` : ''}${size(v.size)}</small></span>${jobs[a.id] ? '' : button(v, i)}</div>`).join('')}
 <div class="btns"><button class="plain" data-do="github" data-id="${a.id}">See the releases on GitHub</button></div>`);
 }
 function goBack(a, version) {
@@ -106,8 +112,9 @@ function goBack(a, version) {
 
 // Windows asks for an OK for each app that is installed for everyone on the PC,
 // so those come last, and they can be left out.
-function updateAll() {
-  const updates = data.apps.filter((a) => a.update && !jobs[a.id]), asks = updates.filter((a) => a.for_everyone), rest = updates.filter((a) => !a.for_everyone);
+async function updateAll() {
+  await check();
+  const updates = data.apps.filter((a) => a.update && a.fresh && !jobs[a.id]), asks = updates.filter((a) => a.for_everyone), rest = updates.filter((a) => !a.for_everyone);
   const start = (apps) => apps.forEach((a) => add(a, newest(a).version, true));
   if (!asks.length) return start(updates);
   const many = asks.length > 1;
@@ -129,7 +136,7 @@ function add(a, version, all) {
 async function next() {
   if (running || !queue.length) return;
   running = true;
-  const [id, version, all] = queue.shift(), a = data.apps.find((x) => x.id === id), total = a.versions.find((v) => v.version === version).size;
+  let [id, version, all] = queue.shift(), a = data.apps.find((x) => x.id === id), total;
   const step = (text, part) => { jobs[id] = { text, part }; const e = $(`#act-${id}`); if (e) e.innerHTML = working(jobs[id]); };
   const progress = new Channel();
   progress.onmessage = (s) => {
@@ -138,8 +145,17 @@ async function next() {
     else if (s === 'placing') step('Installing');
     else step(`Downloading ${(s.downloading / 1e6).toFixed(1)} of ${size(total)}`, s.downloading / total);
   };
-  step('Starting the download', 0);
   try {
+    if (!version) {
+      step('Looking for the newest version');
+      data = await invoke('check', { id, full: true });
+      a = data.apps.find((x) => x.id === id);
+      if (a.failed) throw `Couldn’t look for the newest version, so nothing was changed. ${a.failed}`;
+      version = newest(a)?.version;
+      if (!version) throw 'There’s no download for this computer any more.';
+    }
+    total = a.versions.find((v) => v.version === version).size;
+    step('Starting the download', 0);
     if (await invoke('install_app', { id, version, progress }) === 'installed') say(`${a.name} ${version} is installed.`);
     else {
       errors[id] = `Windows didn’t get your OK, so ${a.name} is still on ${a.version ?? 'the version it had'}. Nothing was changed.`;
@@ -188,27 +204,28 @@ async function checkSelf() {
 function settings() {
   const box = (k, t, d) => `<label class="row" for="s-${k}"><span>${t}<small>${d}</small></span><input type="checkbox" id="s-${k}" ${SET[k] ? 'checked' : ''}></label>`;
   show(`<div class="hd"><h2>Settings</h2>${X}</div>
-<div class="row"><span><label for="s-every">Look for updates</label><small>It only looks. Nothing is installed until you say so.</small></span><select id="s-every">${[['6', 'Every 6 hours'], ['24', 'Once a day'], ['0', 'Only when I ask']].map(([v, t]) => `<option value="${v}" ${SET.every === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+<div class="row"><span><label for="s-every">Look for updates</label><small>It only looks. Nothing is installed until you say so.</small></span><select id="s-every">${[['6', 'When it opens, then every 6 hours'], ['24', 'When it opens, then once a day'], ['0', 'Only when I ask']].map(([v, t]) => `<option value="${v}" ${SET.every === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
 ${box('table', 'Show apps as a table', 'One app to a line')}${box('games', 'Show browser games', 'They open in your browser')}${box('off', 'Show apps that can’t run here', 'They appear greyed out at the end')}`);
   for (const k of ['table', 'games', 'off']) $(`#s-${k}`).onchange = (e) => { SET[k] = e.target.checked; keep(); draw(); };
   $('#s-every').onchange = (e) => { SET.every = e.target.value; keep(); due(); };
 }
 
-async function check(asked) {
-  if (checking) return;
-  checking = true; problem = ''; draw();
-  try {
-    data = await invoke('check');
+// Asks GitHub about every app. If a check is running already, this waits for that one.
+function check(asked) {
+  checking ??= invoke('check', { id: null, full: !!asked }).then((d) => {
+    data = d;
     const n = data.apps.filter((a) => a.update).length;
-    if (asked) say(n ? `${n} ${n > 1 ? 'updates are' : 'update is'} ready.` : 'Check finished. No new updates.');
-  } catch (e) { problem = typeof e === 'string' ? e : 'Please try again.'; }
-  checking = false; draw();
+    if (asked && !data.apps.some((a) => a.failed)) say(n ? `${n} ${n > 1 ? 'updates are' : 'update is'} ready.` : 'Check finished. No new updates.');
+  }, tell).finally(() => { checking = null; draw(); });
+  draw();
+  return checking;
 }
-// GitHub limits how often anyone may ask, so a failed check also waits its turn.
+// Always once when the launcher opens, whatever was found before that.
 let tried = 0;
 function due() {
-  const hours = +SET.every, last = Math.max(tried, data.checked * 1000);
-  if (hours && Date.now() - last > hours * 36e5) { tried = Date.now(); check(); }
+  if (!+SET.every || Date.now() - tried < SET.every * 36e5) return;
+  tried = Date.now();
+  check().then(() => { if (data.apps.some((a) => a.failed)) tried = 0; }); // then it looks again in ten minutes
 }
 
 document.addEventListener('click', (e) => {
@@ -217,7 +234,7 @@ document.addEventListener('click', (e) => {
   const { do: act, id, v } = b.dataset, a = data.apps.find((x) => x.id === id);
   ({
     tab() { tab = id; draw(); },
-    get() { dlg.close(); add(a, v ?? newest(a).version); },
+    get() { dlg.close(); add(a, v ?? null); },
     all() { updateAll(); },
     back() { goBack(a, v); },
     unpin() { invoke('unpin', { id }).then(() => invoke('show')).then((d) => { data = d; dlg.close(); draw(); }).catch(tell); },
@@ -236,7 +253,7 @@ $('#vw').onclick = () => { SET.table = !SET.table; keep(); draw(); };
 $('#q').oninput = (e) => { query = e.target.value; draw(); };
 window.__TAURI__.event.listen('wait', () => say('An app is being put in place. You can close the launcher in a moment.'));
 // Apps can be installed or removed while the window is in the background.
-addEventListener('focus', async () => { if (!checking) { data = await invoke('show'); draw(); } });
+addEventListener('focus', async () => { if (!checking) { const d = await invoke('show'); if (!checking) { data = d; draw(); } } });
 
 (async () => {
   [info, data] = await Promise.all([invoke('about'), invoke('show')]);

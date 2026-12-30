@@ -6,7 +6,8 @@ One window for all the Nexa apps on Mac and Windows. It shows which ones you hav
 
 - The list of 12 desktop apps and 3 browser games, with search, tabs, and a grid or table view.
 - It finds the apps already installed on this computer and their versions. This only reads.
-- **Check for Updates** asks GitHub for each app's published releases. It also looks by itself every 6 hours, unless you change that in Settings.
+- **Check for Updates** asks GitHub for each app's published releases. It also looks by itself each time it opens and every 6 hours after that, unless you change that in Settings. Before it updates an app, it always looks again.
+- An app is only called up to date if GitHub was asked since NexaShelf was opened. If GitHub can't be reached, it says when it last could.
 - **Install**, **Update** and **Update All**. Each file is checked against the SHA-256 checksum GitHub has for it before it is used.
 - **Versions** lists every release. Going back to an older one keeps the app on it until you allow updates again.
 
