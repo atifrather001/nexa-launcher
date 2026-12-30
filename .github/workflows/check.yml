@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: Run only this job (installs, everyone, build, old-list-mac, replace, new-app, hidden-copies or clicks)
+        description: Run only this job (installs, everyone, build, old-list-mac, replace, new-app, hidden-copies, self-update or clicks)
 
 permissions:
   contents: read
@@ -279,6 +279,30 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml running
           cargo test --manifest-path src-tauri/Cargo.toml keeps_unsaved_work -- --ignored --nocapture
           cargo test --manifest-path src-tauri/Cargo.toml hidden_copies -- --ignored --nocapture
+
+  # NexaShelf updates itself from this version to the next one.
+  self-update:
+    if: ${{ !inputs.only || inputs.only == 'self-update' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build two versions
+        run: |
+          FROM=$(node -p "require('./src-tauri/tauri.conf.json').version"); TO=$(node -p "'$FROM'.replace(/\\d+$/, (n) => +n + 1)")
+          echo "FROM=$FROM" >> "$GITHUB_ENV"; echo "TO=$TO" >> "$GITHUB_ENV"
+          mkdir out
+          for v in "$FROM" "$TO"; do
+            echo "{\"version\":\"$v\"}" > test.json
+            npx --yes @tauri-apps/cli@2 build --debug --bundles nsis --config test.json
+            cp src-tauri/target/debug/bundle/nsis/*_"$v"_*-setup.exe "out/$v.exe"
+          done
+          /c/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe -nologo -target:winexe '-out:out\bad.exe' 'scripts\bad_setup\BadSetup.cs'
+          ls -l out
+      - run: BAD_SETUP="$PWD/out/bad.exe" node scripts/try_self_update.mjs "$PWD/out/$FROM.exe" "$PWD/out/$TO.exe"
 
   clicks:
     if: ${{ !inputs.only || inputs.only == 'clicks' }}

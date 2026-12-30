@@ -15,6 +15,8 @@ One window for all the Nexa apps on Mac and Windows. It shows which ones you hav
 ## How installing works
 
 - Only downloads from the app's own repository under this GitHub account are used, one at a time.
+- **NexaShelf itself** updates the same way, from the bar at the top or **About**. It closes for a moment and opens again. **Update All** does it last, and leaves it for later if an app still needs you.
+- If NexaShelf's own update goes wrong, the version you had stays or is put back, and says what happened. Versions before 0.4.0 can't update themselves, so 0.4.0 has to be installed by hand once.
 - An app that is running is never replaced. NexaShelf says what is using it, such as Claude with NexaJot, and offers **Close and Update**. Nothing is closed unless you press that button.
 - **Close and Update** asks an app with a window to quit, so it can still ask you about unsaved work. It's never forced. Copies without a window that another program started are ended. So is an app on Windows that stays near the clock after its window has closed.
 - **Mac:** the app is taken from the DMG or ZIP and copied to Applications. The old copy is removed only once the new one is in place. If macOS doesn't allow the change, turn on the launcher under System Settings > Privacy & Security > App Management. The apps aren't notarized by Apple. macOS doesn't ask about that for apps the launcher installs, because it only asks for files that a browser downloaded.

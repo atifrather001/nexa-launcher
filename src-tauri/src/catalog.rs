@@ -64,6 +64,21 @@ pub static BUILT_IN: LazyLock<Catalog> = LazyLock::new(|| read(include_str!("../
 
 static ONLINE: RwLock<Option<&'static Catalog>> = RwLock::new(None);
 
+/// The launcher itself, which isn't in the list.
+pub static LAUNCHER: LazyLock<App> = LazyLock::new(|| {
+    let mac = || Some("NexaShelf-*-macOS-universal.dmg".to_string());
+    App {
+        id: "nexashelf".into(),
+        name: "NexaShelf".into(),
+        repo: REPO.into(),
+        desc: String::new(),
+        logo: None,
+        // A test build beside someone's real NexaShelf has another one.
+        mac: Some(Mac { bundle: option_env!("LAUNCHER_BUNDLE").unwrap_or("com.nexasecure.launcher").into(), arm: mac(), intel: mac() }),
+        win: Some(Win { name: "NexaShelf".into(), file: "NexaShelf-*-Windows-x64-Setup.exe".into(), everyone: false }),
+    }
+});
+
 /// The list to go by. It can change during a check, so a command asks for it once.
 pub fn now() -> &'static Catalog {
     ONLINE.read().unwrap().unwrap_or(&BUILT_IN)
@@ -160,6 +175,7 @@ impl App {
     fn good(&self) -> bool {
         let pattern = |p: &String| plain(p) && p.matches('*').count() <= 1;
         words(&self.id, &self.name, &self.repo, &self.desc, &self.logo)
+            && self.id != LAUNCHER.id
             && (self.mac.is_some() || self.win.is_some())
             && self.mac.as_ref().is_none_or(|m| plain(&m.bundle) && m.bundle != "com.nexasecure.launcher" && m.arm.iter().chain(&m.intel).all(pattern))
             && self.win.as_ref().is_none_or(|w| plain(&w.name) && !w.name.contains('*') && w.name != "NexaShelf" && pattern(&w.file))

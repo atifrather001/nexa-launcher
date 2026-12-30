@@ -22,10 +22,10 @@ use std::{
 const TRY_AGAIN: &str = "The download stopped before it was finished. Check your internet connection and try again.";
 
 /// A folder for one install, removed when it is done.
-struct Work(PathBuf);
+pub struct Work(PathBuf);
 
 impl Work {
-    fn new(folder: &Path) -> Result<Self, String> {
+    pub fn new(folder: &Path) -> Result<Self, String> {
         // One install runs at a time, so anything here is left from one that was cut off.
         let _ = fs::remove_dir_all(folder);
         fs::create_dir_all(folder).map_err(|e| format!("There's no place to download to: {e}"))?;
@@ -67,10 +67,7 @@ pub enum Outcome {
 /// With `close`, a running app is closed first. `window` is the launcher's, so that
 /// Windows shows its question in front of it.
 pub fn install(app: &App, version: &Version, have: Option<&Installed>, close: bool, folder: &Path, window: isize, progress: impl Fn(Step)) -> Result<Outcome, String> {
-    let start = format!("https://github.com/{}/{}/releases/download/", OWNER, app.repo).to_lowercase();
-    if !version.url.to_lowercase().starts_with(&start) {
-        return Err("This download isn't from the app's own GitHub page, so it wasn't used. Check for updates and try again.".into());
-    }
+    from_its_own_page(app, version)?;
     if have.is_some_and(|h| h.for_everyone) && !app.win.as_ref().is_some_and(|w| w.everyone) {
         return Err(format!("{0} was installed for everyone on this PC in a way the launcher can't update. Uninstall it in Windows Settings, then install it here. Make a backup of your work first.", app.name));
     }
@@ -80,8 +77,7 @@ pub fn install(app: &App, version: &Version, have: Option<&Installed>, close: bo
         return Ok(Outcome::InUse(by));
     }
     let work = Work::new(folder)?;
-    let file = work.0.join(Path::new(&version.file).file_name().ok_or("The download has no name.")?);
-    download(version, &file, |done| progress(Step::Downloading(done)))?;
+    let file = fetch(app, version, &work.0, &progress)?;
     // Only now, so that it's closed for as short as possible. It may also have been opened since.
     if let Some(by) = in_use() {
         if !close {
@@ -91,6 +87,23 @@ pub fn install(app: &App, version: &Version, have: Option<&Installed>, close: bo
         running::close(path.unwrap_or(Path::new("")), &app.name)?;
     }
     put_in_place(app, version, have, &file, &work.0, window, progress)
+}
+
+fn from_its_own_page(app: &App, version: &Version) -> Result<(), String> {
+    let start = format!("https://github.com/{}/{}/releases/download/", OWNER, app.repo).to_lowercase();
+    if version.url.to_lowercase().starts_with(&start) {
+        Ok(())
+    } else {
+        Err("This download isn't from the app's own GitHub page, so it wasn't used. Check for updates and try again.".into())
+    }
+}
+
+/// Downloads a version into a folder, and checks it.
+pub fn fetch(app: &App, version: &Version, folder: &Path, progress: impl Fn(Step)) -> Result<PathBuf, String> {
+    from_its_own_page(app, version)?;
+    let file = folder.join(Path::new(&version.file).file_name().ok_or("The download has no name.")?);
+    download(version, &file, |done| progress(Step::Downloading(done)))?;
+    Ok(file)
 }
 
 /// Saves the file, and keeps it only if it is exactly what GitHub has.
@@ -147,7 +160,7 @@ fn run(command: &mut Command) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn put_in_place(app: &App, _: &Version, have: Option<&Installed>, file: &Path, work: &Path, _: isize, progress: impl Fn(Step)) -> Result<Outcome, String> {
+pub fn put_in_place(app: &App, version: &Version, have: Option<&Installed>, file: &Path, work: &Path, _: isize, progress: impl Fn(Step)) -> Result<Outcome, String> {
     progress(Step::Placing);
     struct Disk(PathBuf);
     impl Drop for Disk {
@@ -170,6 +183,10 @@ fn put_in_place(app: &App, _: &Version, have: Option<&Installed>, file: &Path, w
     let new = crate::installed::app_with(bundle, &opened).ok_or_else(|| format!("{} wasn't in the download.", app.name))?;
     // The checksum already shows it's the file from GitHub. The app's own seal isn't
     // checked too, because NexaJot is published without one, and works.
+    if app.id == crate::catalog::LAUNCHER.id {
+        // Nothing is left to repair it with if the new one doesn't start.
+        crate::itself::starts(&new, &version.version)?;
+    }
 
     let place = match have.and_then(|h| h.path.clone()) {
         Some(path) => path,
@@ -191,16 +208,30 @@ fn put_in_place(app: &App, _: &Version, have: Option<&Installed>, file: &Path, w
     swap(&place, |to| run(Command::new("/usr/bin/ditto").arg(&new).arg(to))).map(|()| Outcome::Installed)
 }
 
-#[cfg(target_os = "macos")]
-fn can_write(folder: &Path) -> bool {
+#[cfg_attr(windows, allow(dead_code))]
+pub fn can_write(folder: &Path) -> bool {
     let test = folder.join(format!(".nexashelf-{}", std::process::id()));
     let ok = fs::create_dir(&test).is_ok();
     let _ = fs::remove_dir(&test);
     ok
 }
 
-/// Copies the new app beside the old one, then trades places in two quick
-/// renames. The old app is only removed once the new one is there.
+/// Has two files or folders trade places in one step, which nothing can cut in half.
+#[cfg(target_os = "macos")]
+fn trade(a: &Path, b: &Path) -> bool {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let (Ok(a), Ok(b)) = (CString::new(a.as_os_str().as_bytes()), CString::new(b.as_os_str().as_bytes())) else { return false };
+    // SAFETY: both strings end in a zero and outlive the call.
+    unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) == 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn trade(_: &Path, _: &Path) -> bool {
+    false
+}
+
+/// Copies the new app beside the old one, then trades places: in one step, or in two
+/// quick renames on a disk that can't do that. The old app is only removed once the new one is there.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn swap(place: &Path, copy: impl Fn(&Path) -> Result<(), String>) -> Result<(), String> {
     let folder = place.parent().ok_or("That place can't be used.")?;
@@ -221,6 +252,9 @@ fn swap(place: &Path, copy: impl Fn(&Path) -> Result<(), String>) -> Result<(), 
     }
     let result = copy(&new).map_err(|e| format!("The app couldn't be copied: {e}")).and_then(|()| {
         let had = place.exists();
+        if had && trade(&new, place) {
+            return Ok(());
+        }
         if had {
             fs::rename(place, &old).map_err(blocked)?;
         }
@@ -239,7 +273,7 @@ fn swap(place: &Path, copy: impl Fn(&Path) -> Result<(), String>) -> Result<(), 
 }
 
 #[cfg(windows)]
-fn put_in_place(app: &App, version: &Version, have: Option<&Installed>, file: &Path, work: &Path, window: isize, progress: impl Fn(Step)) -> Result<Outcome, String> {
+pub fn put_in_place(app: &App, version: &Version, have: Option<&Installed>, file: &Path, work: &Path, window: isize, progress: impl Fn(Step)) -> Result<Outcome, String> {
     use std::os::windows::fs::OpenOptionsExt;
     // Nothing can change the file between this check and the end of the setup,
     // which matters most when the setup gets an administrator's rights.
@@ -292,7 +326,9 @@ fn run_setup(app: &App, file: &Path, work: &Path) -> Result<i32, String> {
     const NEEDS_ADMIN: i32 = 740;
     // Every setup in the catalog is NSIS, where /S means no windows. /currentuser keeps
     // the ones that could also install for everyone from asking. The others ignore it.
-    let mut setup = Command::new(file).args(["/S", "/currentuser"]).current_dir(work).spawn().map_err(|e| match e.raw_os_error() {
+    // With /UPDATE the launcher's setup doesn't make shortcuts again that were removed.
+    let update = (app.id == crate::catalog::LAUNCHER.id).then_some("/UPDATE");
+    let mut setup = Command::new(file).args(["/S", "/currentuser"]).args(update).current_dir(work).spawn().map_err(|e| match e.raw_os_error() {
         Some(NEEDS_ADMIN) => format!("{}'s setup needs an administrator. Get it from GitHub instead.", app.name),
         _ => format!("{}'s setup couldn't be started: {e}", app.name),
     })?;
@@ -378,7 +414,7 @@ fn run_setup_as_administrator(app: &App, file: &Path, window: isize, allowed: im
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn put_in_place(_: &App, _: &Version, _: Option<&Installed>, _: &Path, _: &Path, _: isize, _: impl Fn(Step)) -> Result<Outcome, String> {
+pub fn put_in_place(_: &App, _: &Version, _: Option<&Installed>, _: &Path, _: &Path, _: isize, _: impl Fn(Step)) -> Result<Outcome, String> {
     Err("Apps can only be installed on a Mac or a Windows PC.".into())
 }
 

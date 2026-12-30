@@ -4,6 +4,7 @@ const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const icon = (n) => `<svg aria-hidden="true"><use href="#${n}"/></svg>`;
 
 let info = {}, data = { checked: 0, apps: [], games: [] }, tab = 'all', query = '', checking = null;
+const ME = 'nexashelf'; // the launcher itself, in jobs, errors and queue
 const jobs = {}, errors = {}, inUse = {}, queue = []; // by app id; queue holds [id, version or null for the newest, whether it came from Update All, whether to close the app]
 let running = false;
 const SET = { every: '6', games: true, off: true, table: false };
@@ -41,7 +42,18 @@ function buttons(a) {
 }
 const card = (a, v, act) => `<article class="app ${a.unavailable && !a.installed ? 'off' : ''}"><img src="${esc(a.logo)}" alt=""><h3>${esc(a.name)}</h3><div class="v">${v}</div><p class="d">${esc(a.desc)}</p><div class="act" id="act-${a.id}">${act}</div>${errors[a.id] ? `<p class="err" role="alert">${esc(errors[a.id])}</p>` : ''}${inUse[a.id] && !jobs[a.id] ? `<button class="up shut" data-do="shut" data-id="${a.id}">Close and ${inUse[a.id].what}</button>` : ''}</article>`;
 
+// The launcher's own update, above everything else.
+function drawMe() {
+  const m = data.launcher, b = $('#me'), j = jobs[ME], e = errors[ME];
+  b.hidden = !(m?.update || j || e);
+  if (b.hidden) return b.replaceChildren();
+  b.innerHTML = j ? `<div class="self" id="act-${ME}">${working(j)}</div>`
+    : `<p>${m.update ? `<b>${esc(info.name)} ${esc(m.newest)} is out.</b> You have ${esc(info.version)}. ` : ''}${e ? `<span class="warnt" role="alert">${esc(e)}</span>` : m.update ? `${esc(info.name)} closes for a moment to update, then opens again.` : ''}</p>
+<div class="act2">${e && !held ? '<button class="plain" data-do="page" data-id="releases">Get it on GitHub</button>' : ''}${m.update ? `<button class="up" data-do="self">Update ${esc(info.name)}</button>` : ''}</div>`;
+}
+
 function draw() {
+  drawMe();
   const f = document.activeElement?.dataset, key = f?.do && `[data-do="${f.do}"][data-id="${f.id}"]`;
   $('#tabs').innerHTML = Object.entries(TABS).map(([k, [n, t]]) => `<button data-do="tab" data-id="${k}" aria-pressed="${tab === k}">${n}<b>${data.apps.filter(t).length}</b></button>`).join('');
   const other = SET.table ? 'Show as a grid' : 'Show as a table';
@@ -114,8 +126,9 @@ function goBack(a, version) {
 // so those come last, and they can be left out.
 async function updateAll() {
   await check();
+  const m = data.launcher, too = () => { if (m.update && m.fresh) addMe(true); };
   const updates = data.apps.filter((a) => a.update && a.fresh && !jobs[a.id]), asks = updates.filter((a) => a.for_everyone), rest = updates.filter((a) => !a.for_everyone);
-  const start = (apps) => apps.forEach((a) => add(a, newest(a).version, true));
+  const start = (apps) => { apps.forEach((a) => add(a, newest(a).version, true)); too(); };
   if (!asks.length) return start(updates);
   const many = asks.length > 1;
   show(`<div class="hd"><h2>Windows will ask for your OK</h2></div>
@@ -128,14 +141,49 @@ async function updateAll() {
 
 function add(a, version, all, close) {
   if (jobs[a.id]) return;
+  if (closing) return say(`${info.name} is updating itself. Try again once it has opened.`);
   delete errors[a.id]; delete inUse[a.id];
   jobs[a.id] = { text: 'Waiting its turn', part: 0 };
   queue.push([a.id, version, all, close]);
   draw(); next();
 }
+// It closes the window, so it waits until nothing else is left to do.
+function addMe(all) {
+  if (jobs[ME]) return;
+  delete errors[ME];
+  jobs[ME] = { text: 'Waiting for the apps', part: 0 };
+  queue.push([ME, null, all]);
+  draw(); next();
+}
+let held = false; // Update All left the launcher itself for later
+let closing = false; // the launcher is updating itself, so nothing else can start
+async function updateMe(all) {
+  const step = (text, part) => { jobs[ME] = { text, part }; const e = $(`#act-${ME}`); if (e) e.innerHTML = working(jobs[ME]); };
+  const left = all ? data.apps.filter((a) => errors[a.id]) : [];
+  held = left.length > 0; closing = !held;
+  try {
+    // Closing would take away what the person still has to read or press.
+    if (left.length) throw `Not updated yet, because ${left.map((a) => a.name).join(', ')} needs you first. ${info.name} closes when it updates.`;
+    step('Looking for the newest version');
+    data = await invoke('check', { id: ME, full: true });
+    const m = data.launcher, progress = new Channel();
+    if (m.failed) throw `Couldn’t look for the newest version, so nothing was changed. ${m.failed}`;
+    if (m.update) {
+      progress.onmessage = (s) => { if (s.downloading == null) step('Putting it in place'); else step(`Downloading ${(s.downloading / 1e6).toFixed(1)} of ${size(m.size)}`, s.downloading / m.size); };
+      step('Starting the download', 0);
+      await invoke('update_launcher', { version: m.newest, progress });
+      return step(`Opening ${info.name} ${m.newest}`);
+    }
+    say(`You have the newest ${info.name}.`);
+  } catch (e) { errors[ME] = typeof e === 'string' ? e : 'Something went wrong. Please try again.'; }
+  closing = false;
+  delete jobs[ME]; running = false; draw(); next();
+}
 async function next() {
   if (running || !queue.length) return;
+  if (queue[0][0] === ME && queue.length > 1) queue.push(queue.shift());
   running = true;
+  if (queue[0][0] === ME) return updateMe(queue.shift()[2]);
   let [id, version, all, close] = queue.shift(), a = data.apps.find((x) => x.id === id), total;
   if (!a) { delete jobs[id]; running = false; draw(); return next(); } // no longer in the list
   const step = (text, part) => { jobs[id] = { text, part }; const e = $(`#act-${id}`); if (e) e.innerHTML = working(jobs[id]); };
@@ -207,9 +255,11 @@ async function checkSelf() {
   const b = $('#self'), out = $('#selfsays');
   b.disabled = true; out.textContent = 'Checking…';
   try {
-    const r = await invoke('check_launcher');
-    out.innerHTML = r.update ? `Version ${esc(r.newest)} is out. <button class="plain" data-do="page" data-id="releases">Get it on GitHub</button>`
-      : r.newest ? 'You have the newest version.' : `No release of ${esc(info.name)} has been published yet.`;
+    data = await invoke('check', { id: ME, full: true });
+    const m = data.launcher;
+    out.innerHTML = m.failed ? esc(m.failed) : m.update ? `Version ${esc(m.newest)} is out. <button class="up" data-do="self">Update ${esc(info.name)}</button>`
+      : m.newest ? 'You have the newest version.' : `No release of ${esc(info.name)} has been published yet.`;
+    draw();
   } catch (e) { out.textContent = e; }
   b.disabled = false;
 }
@@ -227,7 +277,7 @@ function check(asked) {
   checking ??= invoke('check', { id: null, full: !!asked }).then((d) => {
     data = d;
     const n = data.apps.filter((a) => a.update).length;
-    if (asked && !data.apps.some((a) => a.failed)) say(n ? `${n} ${n > 1 ? 'updates are' : 'update is'} ready.` : 'Check finished. No new updates.');
+    if (asked && !data.apps.some((a) => a.failed)) say(n ? `${n} ${n > 1 ? 'updates are' : 'update is'} ready.` : data.launcher.update ? `${info.name} ${data.launcher.newest} is out.` : 'Check finished. No new updates.');
   }, tell).finally(() => { checking = null; draw(); });
   draw();
   return checking;
@@ -248,6 +298,7 @@ document.addEventListener('click', (e) => {
     tab() { tab = id; draw(); },
     get() { dlg.close(); add(a, v ?? null); },
     all() { updateAll(); },
+    self() { dlg.close(); addMe(); },
     back() { goBack(a, v); },
     shut() { add(a, inUse[id].version, false, true); },
     unpin() { invoke('unpin', { id }).then(() => invoke('show')).then((d) => { data = d; dlg.close(); draw(); }).catch(tell); },
@@ -271,5 +322,7 @@ addEventListener('focus', async () => { if (!checking) { const d = await invoke(
 (async () => {
   [info, data] = await Promise.all([invoke('about'), invoke('show')]);
   document.title = $('#name').textContent = info.name;
+  if (info.ended?.error) errors[ME] = `${info.name} is still on ${info.version}, because the update to ${info.ended.version} didn’t work. ${info.ended.error}`;
+  else if (info.ended) say(`${info.name} is now ${info.version}.`);
   draw(); due(); setInterval(due, 6e5);
 })();

@@ -3,7 +3,7 @@
 //! Its web pages aren't limited like that, and name an app's newest version. So
 //! a check asks for that first, and for the details only if the version is new.
 
-use crate::catalog::{self, fits, Computer, OWNER};
+use crate::catalog::{self, fits, Computer, LAUNCHER, OWNER};
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
@@ -72,13 +72,25 @@ fn agent(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> ur
         .into()
 }
 
+/// A folder with releases of the launcher that aren't published, to try its update of
+/// itself. Not in release builds.
+fn pretended(repo: &str) -> Option<std::path::PathBuf> {
+    if cfg!(debug_assertions) && repo == LAUNCHER.repo {
+        return std::env::var_os("LAUNCHER_RELEASES").map(Into::into);
+    }
+    None
+}
+
 /// Starts a download.
-pub fn open(url: &str) -> Result<impl std::io::Read, ureq::Error> {
+pub fn open(url: &str) -> Result<Box<dyn std::io::Read>, ureq::Error> {
+    if let Some((folder, (_, file))) = pretended(&LAUNCHER.repo).filter(|_| url.contains(&format!("/{}/", LAUNCHER.repo))).zip(url.rsplit_once('/')) {
+        return Ok(Box::new(fs::File::open(folder.join(file))?));
+    }
     let config = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_recv_body(Some(Duration::from_secs(3600)));
-    Ok(agent(config).get(url).call()?.into_body().into_reader())
+    Ok(Box::new(agent(config).get(url).call()?.into_body().into_reader()))
 }
 
 fn reason(e: ureq::Error) -> String {
@@ -91,6 +103,9 @@ fn reason(e: ureq::Error) -> String {
 
 /// The newest version, from where GitHub's page for it leads. None if there is none.
 fn latest(repo: &str) -> Result<Option<String>, String> {
+    if let Some(folder) = pretended(repo) {
+        return Ok(fs::read_to_string(folder.join("latest")).ok().map(|v| v.trim().into()));
+    }
     static LOOK: LazyLock<ureq::Agent> = LazyLock::new(|| agent(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).max_redirects(0)));
     let mut url = format!("https://github.com/{}/{repo}/releases/latest", OWNER);
     for _ in 0..4 {
@@ -111,6 +126,9 @@ pub fn small_file(url: &str, most: u64) -> Result<Vec<u8>, String> {
 
 /// Every release with its files. This is what GitHub limits.
 fn get(repo: &str) -> Result<Vec<Release>, String> {
+    if let Some(folder) = pretended(repo) {
+        return serde_json::from_slice(&fs::read(folder.join("releases.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string());
+    }
     let url = format!("https://api.github.com/repos/{}/{repo}/releases?per_page=50", OWNER);
     let ask = AGENT.get(&url).header("Accept", "application/vnd.github+json");
     // Test machines share an address, and with it GitHub's hourly limit. Not in release builds.
@@ -160,9 +178,9 @@ fn ask(file: &str, known: &[Version], full: bool, latest: impl Fn() -> Result<Op
     }
 }
 
-/// Asks GitHub about every app that runs here, or only one.
+/// Asks GitHub about every app that runs here and the launcher, or only one of them.
 pub fn check(computer: Computer, known: &Found, only: Option<&str>, full: bool) -> Vec<(String, Answer)> {
-    let apps = catalog::now().apps.iter().filter(|a| only.is_none_or(|id| a.id == id));
+    let apps = catalog::now().apps.iter().chain([&*LAUNCHER]).filter(|a| only.is_none_or(|id| a.id == id));
     std::thread::scope(|scope| {
         let tasks: Vec<_> = apps
             .filter_map(|app| {
@@ -193,11 +211,6 @@ impl Found {
             }
         }
     }
-}
-
-/// The launcher's own newest version, if one has been published.
-pub fn newest_launcher(repo: &str) -> Result<Option<String>, String> {
-    latest(repo).or_else(|why| if why == "not found" { Ok(None) } else { Err(why) })
 }
 
 pub fn load(file: &Path) -> Found {

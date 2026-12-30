@@ -3,11 +3,12 @@
 mod catalog;
 mod install;
 mod installed;
+mod itself;
 mod online;
 mod releases;
 mod running;
 
-use catalog::{Computer, OWNER, REPO};
+use catalog::{Computer, LAUNCHER, OWNER, REPO};
 use install::{Outcome, Step};
 use releases::{Found, Version};
 use serde::Serialize;
@@ -22,7 +23,13 @@ use std::{
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
+/// From tauri.conf.json, as build.rs passes it on.
+const VERSION: &str = env!("LAUNCHER_VERSION");
+
 struct Known(Mutex<Found>);
+
+/// How the last update of the launcher itself went.
+struct Ended(Option<itself::Ended>);
 
 /// Apps that were put back to an older version, and stay on it.
 struct Pinned(Mutex<BTreeSet<String>>);
@@ -58,8 +65,30 @@ struct Row {
 struct List {
     /// Seconds since 1970, or 0 if GitHub was never asked.
     checked: u64,
+    launcher: Me,
     apps: Vec<Row>,
     games: Vec<Game>,
+}
+
+/// The launcher itself.
+#[derive(Serialize)]
+struct Me {
+    newest: Option<String>,
+    size: u64,
+    update: bool,
+    fresh: bool,
+    failed: Option<String>,
+}
+
+fn me(found: &Found) -> Me {
+    let newest = found.apps.get(&LAUNCHER.id).and_then(|l| l.first());
+    Me {
+        newest: newest.map(|v| v.version.clone()),
+        size: newest.map_or(0, |v| v.size),
+        update: newest.is_some_and(|v| releases::compare(&v.version, VERSION).is_gt()),
+        fresh: found.fresh.contains(&LAUNCHER.id),
+        failed: found.failed.get(&LAUNCHER.id).cloned(),
+    }
 }
 
 #[derive(Serialize)]
@@ -100,7 +129,7 @@ fn list(found: &Found, pins: &BTreeSet<String>, folder: &Path) -> List {
         })
         .collect();
     let games = now.games.iter().map(|g| Game { id: &g.id, name: &g.name, desc: &g.desc, logo: online::logo(folder, &g.id, g.logo.as_deref()) }).collect();
-    List { checked: found.when, apps, games }
+    List { checked: found.when, launcher: me(found), apps, games }
 }
 
 /// Where copies of what's online are kept.
@@ -190,17 +219,26 @@ fn handle(_: &tauri::WebviewWindow) -> isize {
     0
 }
 
-#[derive(Serialize)]
-struct SelfCheck {
-    newest: Option<String>,
-    update: bool,
+/// Where the launcher gets an update of itself ready.
+fn own(app: &AppHandle) -> PathBuf {
+    folder(app).join("update")
 }
 
+/// Puts the newest version of the launcher itself in place. It then closes, and the
+/// new version opens.
 #[tauri::command(async)]
-fn check_launcher(app: AppHandle) -> Result<SelfCheck, String> {
-    let newest = releases::newest_launcher(REPO)?;
-    let update = newest.as_ref().is_some_and(|v| releases::compare(v, &app.package_info().version.to_string()).is_gt());
-    Ok(SelfCheck { newest, update })
+fn update_launcher(app: AppHandle, version: &str, progress: Channel<Step>, known: State<Known>, one: State<Installing>) -> Result<(), String> {
+    let _one = one.0.try_lock().map_err(|_| "Another install is still running.")?;
+    let newest = known.0.lock().unwrap().apps.get(&LAUNCHER.id).and_then(|l| l.first()).filter(|v| v.version == version).cloned();
+    let newest = newest.ok_or("That version isn't in the list any more.")?;
+    let result = itself::update(&newest, VERSION, &own(&app), |step| {
+        PLACING.store(!matches!(step, Step::Downloading(_)), SeqCst);
+        let _ = progress.send(step);
+    });
+    PLACING.store(false, SeqCst);
+    result?;
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -243,22 +281,27 @@ struct About {
     tauri: &'static str,
     webview: String,
     license: &'static str,
+    ended: Option<itself::Ended>,
 }
 
 #[tauri::command(async)]
-fn about(app: AppHandle) -> About {
+fn about(app: AppHandle, ended: State<Ended>) -> About {
     let os = os_info::get();
     About {
         name: app.config().product_name.clone().unwrap_or_default(),
-        version: app.package_info().version.to_string(),
+        version: VERSION.into(),
         system: format!("{} {} ({})", os.os_type(), os.version(), std::env::consts::ARCH),
         tauri: tauri::VERSION,
         webview: tauri::webview_version().unwrap_or_else(|_| "unknown".into()),
         license: include_str!("../../LICENSE"),
+        ended: ended.0.clone(),
     }
 }
 
 fn main() {
+    if itself::only_a_job(VERSION) {
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -267,9 +310,12 @@ fn main() {
             let pins = pins_file(app.handle()).and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok());
             app.manage(Pinned(Mutex::new(pins.unwrap_or_default())));
             app.manage(Installing(Mutex::new(())));
+            app.manage(Ended(itself::after(&own(app.handle()), VERSION)));
+            #[cfg(debug_assertions)]
+            tried(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![show, check, check_launcher, open_app, open_page, about, install_app, unpin])
+        .invoke_handler(tauri::generate_handler![show, check, update_launcher, open_app, open_page, about, install_app, unpin])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if PLACING.load(SeqCst) {
@@ -290,6 +336,22 @@ fn main() {
         });
 }
 
+/// For trying it without a hand on the mouse: runs the file in LAUNCHER_DO in the window
+/// again and again, and writes what it says to LAUNCHER_SAYS. Not in release builds.
+#[cfg(debug_assertions)]
+fn tried(app: &AppHandle) {
+    let (Some(script), Some(says)) = (std::env::var_os("LAUNCHER_DO"), std::env::var_os("LAUNCHER_SAYS")) else { return };
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let (Some(window), Ok(script)) = (app.get_webview_window("main"), std::fs::read_to_string(&script)) else { continue };
+        let says = says.clone();
+        let _ = window.eval_with_callback(script, move |said| {
+            let _ = std::fs::write(&says, said);
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,6 +367,7 @@ mod tests {
             // Again, now that it knows the newest: this uses none of GitHub's hourly requests.
             let again = releases::check(computer, &found, None, false);
             assert!(again.iter().all(|(id, a)| a.as_ref() == Ok(&found.apps[id])));
+            assert!(!found.apps.remove(&LAUNCHER.id).unwrap().is_empty());
             assert_eq!(found.apps.values().filter(|v| !v.is_empty()).count(), count);
             if let Ok(folder) = std::env::var("LIVE_LISTS") {
                 std::env::set_var("LAUNCHER_AS", ["mac-arm", "mac-intel", "windows"][computer as usize]);
