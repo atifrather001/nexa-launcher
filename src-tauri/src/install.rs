@@ -480,18 +480,23 @@ mod tests {
         let install_it = |v: &Version, close| install(app, v, find().as_ref(), close, &temp("install"), 0, |_| ());
         let install = |v: &Version| install_it(v, false);
         let rounds = std::env::var("INSTALL_ROUNDS").map_or(1, |r| r.parse().unwrap());
+        // NexaPage's Mac app doesn't say which version it is.
+        let is = |v: &Version| {
+            let now = find().unwrap().version;
+            now.as_deref() == Some(v.version.as_str()) || (now.is_none() && cfg!(target_os = "macos") && app.id == "nexapage")
+        };
         for v in [old, new, old].repeat(rounds) {
             install(v).unwrap();
             let now = find().unwrap();
             println!("{} {:?} {:?}", app.name, now.version, now.path);
-            assert_eq!(now.version.as_deref(), Some(v.version.as_str()));
+            assert!(is(v));
             assert!(now.path.is_some_and(|p| p.exists()));
         }
 
         let mut bad = new.clone();
         bad.digest = Some(format!("sha256:{}", "0".repeat(64)));
         assert!(install(&bad).unwrap_err().contains("doesn't match"));
-        assert_eq!(find().unwrap().version.as_deref(), Some(old.version.as_str()));
+        assert!(is(old));
 
         let path = find().unwrap().path.unwrap();
         let mut opened = if cfg!(windows) { Command::new(&path) } else { Command::new("/usr/bin/open") };
@@ -520,7 +525,7 @@ mod tests {
             let _ = Command::new("powershell").args(["-Command", list]).status();
         }
         assert_eq!(result, Ok(Outcome::Installed));
-        assert_eq!(find().unwrap().version.as_deref(), Some(new.version.as_str()));
+        assert!(is(new));
         let _ = opened.kill();
     }
 
