@@ -149,7 +149,7 @@ jobs:
           # With a list from a moment ago that misses the newest versions, opening it has to find them.
           pkill nexashelf; sleep 3
           KEPT=~/Library/Caches/com.nexasecure.launcher/releases.json
-          newest() { node -p "const l = require('$KEPT'); Object.entries(l.apps).filter(([, v]) => v.length).map(([id, v]) => id + ' ' + v[0].version).join(', ')"; }
+          newest() { node -p "const l = require('$KEPT'); Object.entries(l.apps).filter(([, v]) => v.length).map(([id, v]) => id + ' ' + v[0].version).sort().join(', ')"; }
           NOW=$(newest); echo "Newest: $NOW"; [ -n "$NOW" ]
           node -e "
             const l = require('$KEPT');
