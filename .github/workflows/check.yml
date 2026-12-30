@@ -146,6 +146,17 @@ jobs:
           open "/Applications/NexaShelf.app"; sleep 20; pgrep -lf "NexaShelf"
           ls ~/Library/WebKit ~/Library/Caches | grep -i nexa || true
           screencapture -x -t jpg screen.jpg && sips -Z 1000 -s formatOptions 50 screen.jpg >/dev/null && echo "PICTURE mac $(base64 -i screen.jpg | tr -d '\n')" || true
+          # With a list from a moment ago that misses the newest versions, opening it has to find them.
+          pkill nexashelf; sleep 3
+          KEPT=~/Library/Caches/com.nexasecure.launcher/releases.json
+          newest() { node -p "const l = require('$KEPT'); Object.entries(l.apps).filter(([, v]) => v.length).map(([id, v]) => id + ' ' + v[0].version).join(', ')"; }
+          NOW=$(newest); echo "Newest: $NOW"; [ -n "$NOW" ]
+          node -e "
+            const l = require('$KEPT');
+            for (const v of Object.values(l.apps)) if (v.length > 1) v.shift();
+            require('fs').writeFileSync('$KEPT', JSON.stringify({ ...l, when: Math.floor(Date.now() / 1000) }));"
+          echo "Kept before opening: $(newest)"; [ "$(newest)" != "$NOW" ]
+          open "/Applications/NexaShelf.app"; sleep 20; echo "After opening: $(newest)"; [ "$(newest)" = "$NOW" ]
           # Nexa Launcher, its old name, has the same identifier. Does opening NexaShelf open NexaShelf?
           pkill nexashelf; sleep 3
           ditto "/Applications/NexaShelf.app" "/Applications/Nexa Launcher.app"
