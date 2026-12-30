@@ -360,6 +360,41 @@ mod tests {
         assert!(alive, "it was ended although it said no");
     }
 
+    /// NexaJot run by a stand-in for Claude, on a Mac that has the real ones. COPY is a copy of
+    /// NexaJot.app in a temporary folder, and STAND_IN a copy of Node.js. HOME is a temporary
+    /// folder too, so no real notes are opened, and the installed NexaJot isn't touched:
+    /// COPY=/tmp/x/NexaJot.app STAND_IN=/tmp/x/Claude.app/Contents/MacOS/Claude cargo test closes_a_copy -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    #[cfg(target_os = "macos")]
+    fn closes_a_copy() {
+        const START: &str = "const { spawn } = require('child_process'); const go = () => spawn(process.argv[1], ['--mcp'], { stdio: 'pipe' }).on('exit', () => process.argv[2] === 'again' && setTimeout(go, 300)); go(); setInterval(() => {}, 1000)";
+        let path = std::fs::canonicalize(std::env::var("COPY").expect("COPY")).unwrap();
+        assert!(!path.starts_with("/Applications"), "this must be a copy");
+        let home = path.parent().unwrap().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let program = std::fs::read_dir(path.join("Contents/MacOS")).unwrap().flatten().next().unwrap().path();
+        for how in ["once", "again"] {
+            let mut claude = std::process::Command::new(std::env::var("STAND_IN").expect("STAND_IN"));
+            let mut claude = claude.args(["-e", START]).arg(&program).arg(how).env("HOME", &home).spawn().unwrap();
+            std::thread::sleep(Duration::from_secs(4));
+            let seen = in_use(&path);
+            let closed = close(&path, "NexaJot");
+            let left = in_use(&path);
+            let alive = claude.try_wait().unwrap().is_none();
+            claude.kill().unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+            println!("{how}: {seen:?}, {closed:?}, left {left:?}");
+            assert_eq!(seen, Some(InUse { open: false, by: Some("Claude".into()) }));
+            assert!(alive, "the program that started it was closed too");
+            if how == "once" {
+                assert_eq!((closed, left), (Ok(()), None));
+            } else {
+                assert!(closed.unwrap_err().contains("Claude keeps starting"));
+            }
+        }
+    }
+
     /// A stand-in for Claude, which starts an app without a window.
     #[test]
     #[cfg(unix)]
