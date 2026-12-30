@@ -7,7 +7,7 @@ button,input,select{font:inherit;color:inherit}
 button{cursor:pointer;white-space:nowrap;border:0;border-radius:10px;min-height:44px;padding:0 16px;background:var(--card2);font-weight:600}
 button:hover:not(:disabled){filter:brightness(1.15)}
 button:disabled{opacity:.55;cursor:default}
-:focus-visible{outline:3px solid var(--blueb);outline-offset:2px}
+:focus-visible{outline:3px solid var(--blueb);outline-offset:2px}h2:focus{outline:0}
 .go{background:var(--blue);color:#fff}.up{background:var(--org);color:#221100}
 .ghost{background:none;border:1px solid var(--line)}
 .plain{background:none;padding:0 10px;color:var(--blueb);font-weight:500}

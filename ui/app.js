@@ -284,10 +284,25 @@ function check(asked) {
 }
 // Always once when the launcher opens, whatever was found before that.
 let tried = 0;
+let opening = true; // until the first check that gets an answer, which asks about a new launcher
 function due() {
   if (!+SET.every || Date.now() - tried < SET.every * 36e5) return;
   tried = Date.now();
-  check().then(() => { if (data.apps.some((a) => a.failed)) tried = 0; }); // then it looks again in ten minutes
+  check().then(() => {
+    if (data.apps.some((a) => a.failed)) tried = 0; // then it looks again in ten minutes
+    if (opening && data.launcher?.fresh) { opening = false; offer(); }
+  });
+}
+// Asked once each time the launcher opens. After that the bar at the top is enough.
+function offer() {
+  const m = data.launcher;
+  if (!m.update || jobs[ME]) return;
+  if (dlg.open) return dlg.addEventListener('close', offer, { once: true });
+  // The title has the focus, so a key pressed for something else doesn't start it.
+  show(`<img class="ic" src="img/launcher.webp" alt=""><h2 tabindex="-1" autofocus>${esc(info.name)} ${esc(m.newest)} is out</h2>
+<p>You have ${esc(info.version)}. Do you want to update to the latest version?</p>
+<p class="why">${esc(info.name)} closes for a moment, then opens again. Your settings stay.</p>
+<div class="btns"><button class="up" data-do="self">Update now</button><button class="ghost" data-do="close">Later</button></div>`, 'about');
 }
 
 document.addEventListener('click', (e) => {
@@ -322,6 +337,7 @@ addEventListener('focus', async () => { if (!checking) { const d = await invoke(
 (async () => {
   [info, data] = await Promise.all([invoke('about'), invoke('show')]);
   document.title = $('#name').textContent = info.name;
+  opening = !info.ended?.error; // it just tried, and the bar says what went wrong
   if (info.ended?.error) errors[ME] = `${info.name} is still on ${info.version}, because the update to ${info.ended.version} didn’t work. ${info.ended.error}`;
   else if (info.ended) say(`${info.name} is now ${info.version}.`);
   draw(); due(); setInterval(due, 6e5);

@@ -33,7 +33,8 @@ function offer(file, digest) {
     assets: [{ name, size: bytes.length, digest: `sha256:${digest}`, browser_download_url: `${page}/download/v${TO}/${name}` }] }]));
 }
 /// What runs in the window, about every second. `more` can press things.
-const script = (more = '') => fs.writeFileSync(does, `(() => { ${more}; return { version: info.version, out: data.launcher.update, table: SET.table, busy: !!jobs[ME] || !!checking, error: errors[ME] ?? null, says: $('#toast').textContent }; })()`);
+const script = (more = '') => fs.writeFileSync(does, `(() => { ${more}; return { version: info.version, out: data.launcher.update, table: SET.table, busy: !!jobs[ME] || !!checking, error: errors[ME] ?? null, says: $('#toast').textContent, asks: dlg.open ? $('#dlg h2').textContent : null, bar: !$('#me').hidden, every: SET.every }; })()`);
+const asked = `NexaShelf ${TO} is out`;
 const press = `if (!window.pressed && !checking && data.launcher.update) { window.pressed = 1; $('#me [data-do=self]').click(); }`;
 async function until(what, right, seconds = 90) {
   let last;
@@ -68,7 +69,27 @@ offer(NEW, '0'.repeat(64));
 script(`if (!SET.table) $('#vw').click()`);
 open();
 await until('the old version finds the new one by itself', (s) => s.version === FROM && s.out && s.table && !s.busy);
+// It asks each time it opens. "Later" holds until the next time, and the bar stays.
+await until('it asks about the new version', (s) => s.asks === asked);
+script(`if (dlg.open) $('#dlg [data-do=close]').click()`);
+await until('"Later" closes the question and leaves the bar', (s) => !s.asks && s.bar);
+script(`if (!window.again && !checking) { window.again = 1; check(true); }`);
+await wait(4);
+await until('looking again does not ask again', (s) => !s.busy && s.out && !s.asks);
 await wait(3); // the web view writes settings to disk a moment later
+await quit();
+script(); open();
+await until('it asks again the next time it opens', (s) => s.asks === asked);
+script(`if (SET.every !== '0') { SET.every = '0'; keep(); }`);
+await until('set to look only when asked', (s) => s.every === '0');
+await wait(3); await quit();
+script(); open();
+await until('it opens with that setting', (s) => s.every === '0');
+await wait(6);
+await until('and then it asks nothing', (s) => s.every === '0' && !s.asks && !s.busy);
+script(`if (SET.every !== '6') { SET.every = '6'; keep(); due(); }`);
+await until('looking when it opens again', (s) => s.every === '6' && s.out);
+await wait(3);
 script(press);
 await until('a changed download is refused', (s) => /doesn't match/.test(s.error));
 ok('and the old version just goes on', pids().length === 1 && sum() === first, pids());
@@ -83,6 +104,7 @@ if (win) {
     const s = await until(`a setup that ${how}: the old version opens again and says so`, (s) => s.version === FROM && why.test(s.error));
     console.log('    ', s.error);
     ok('it was put back whole', sum() === first);
+    ok('and it does not ask right after that', !s.asks && s.bar, s);
     await quit();
   }
   // Cut off in the middle: both programs that were at work are gone.
@@ -121,10 +143,11 @@ if (win) {
 }
 
 // 3. The real thing.
-offer(NEW);
+offer(NEW); // from the question this time
+const yes = `if (!window.pressed && dlg.open) { window.pressed = 1; $('#dlg [data-do=self]').click(); }`;
 const shortcut = win && join(run('powershell -NoProfile -Command "[Environment]::GetFolderPath(\'Desktop\')"'), 'NexaShelf.lnk');
 if (win) { console.log('    a shortcut on the desktop:', fs.existsSync(shortcut)); fs.rmSync(shortcut, { force: true }); }
-script(press); open();
+script(yes); open();
 const started = Date.now();
 if (!win) {
   // macOS opens the new one, which then knows nothing of this test.
@@ -136,8 +159,9 @@ if (!win) {
   ok('and it stays open', pids().join() === now.join(), pids());
   script(); await quit(); open();
 }
-const s = await until(`it runs as ${TO}`, (s) => s.version === TO && !s.out);
+const s = await until(`it runs as ${TO}`, (s) => s.version === TO && !s.out && !s.busy);
 if (win) { console.log('     after', ((Date.now() - started) / 1000).toFixed(), 'seconds:', s.says); ok('it says so', s.says === `NexaShelf is now ${TO}.`, s.says); }
+ok('and asks nothing', !s.asks, s.asks);
 ok('the settings are still there', s.table === true, s);
 ok('no error is left', s.error === null, s.error);
 ok('the system lists the new version', listed() === TO, listed());
