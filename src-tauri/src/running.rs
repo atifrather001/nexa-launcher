@@ -128,7 +128,7 @@ pub fn close(path: &Path, name: &str) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(300));
         }
     };
-    // More than once, because what an app started can outlive it for a moment.
+    // More than once, because it can be open twice.
     for _ in 0..3 {
         let left = copies(&look(), path);
         let Some(copy) = left.iter().find(|c| c.shown) else { break };
@@ -140,6 +140,10 @@ pub fn close(path: &Path, name: &str) -> Result<(), String> {
         }
         if !gone(5, Some(copy.pid)) {
             return Err(still_open(copy.pid, name));
+        }
+        // An app's helpers can outlive it for a moment, and end by themselves.
+        if gone(5, None) {
+            break;
         }
     }
     let mut by = None;
