@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: Run only this job (installs, everyone, build, old-list-mac, replace, new-app or clicks)
+        description: Run only this job (installs, everyone, build, old-list-mac, replace, new-app, hidden-copies or clicks)
 
 permissions:
   contents: read
@@ -39,6 +39,16 @@ jobs:
           - { os: macos-15-intel, app: nexareel }
           - { os: macos-15-intel, app: nexashot }
           - { os: macos-15-intel, app: nexapass }
+          - { os: macos-15, app: nexacommander }
+          - { os: macos-15, app: nexadownloader }
+          - { os: macos-15, app: nexadub }
+          - { os: macos-15, app: nexajot }
+          - { os: macos-15, app: nexanasikh }
+          - { os: macos-15, app: nexapage }
+          - { os: macos-15, app: nexapass }
+          - { os: macos-15, app: nexareel }
+          - { os: macos-15, app: nexashot }
+          - { os: macos-15, app: nexaslate }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -241,6 +251,26 @@ jobs:
           node scripts/try_new_app.mjs "$PWD/src-tauri/target/debug/nexashelf.exe" || BAD=1
           [ ! -f newapp.jpg ] || echo "PICTURE newapp $(base64 -w0 newapp.jpg)"
           exit ${BAD:-0}
+
+  # Another program keeps the app running without a window, as Claude does with NexaJot.
+  hidden-copies:
+    if: ${{ !inputs.only || inputs.only == 'hidden-copies' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      INSTALL_ID: nexajot
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then export STAND_IN='C:\claude\claude.exe'; else export STAND_IN=/tmp/Claude.app/Contents/MacOS/Claude; fi
+          mkdir -p "$(dirname "$STAND_IN")" && cp "$(node -p process.execPath)" "$STAND_IN"
+          cargo test --manifest-path src-tauri/Cargo.toml running
+          cargo test --manifest-path src-tauri/Cargo.toml hidden_copies -- --ignored --nocapture
 
   clicks:
     if: ${{ !inputs.only || inputs.only == 'clicks' }}

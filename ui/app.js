@@ -4,7 +4,7 @@ const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const icon = (n) => `<svg aria-hidden="true"><use href="#${n}"/></svg>`;
 
 let info = {}, data = { checked: 0, apps: [], games: [] }, tab = 'all', query = '', checking = null;
-const jobs = {}, errors = {}, queue = []; // by app id; queue holds [id, version or null for the newest, whether it came from Update All]
+const jobs = {}, errors = {}, inUse = {}, queue = []; // by app id; queue holds [id, version or null for the newest, whether it came from Update All, whether to close the app]
 let running = false;
 const SET = { every: '6', games: true, off: true, table: false };
 try { Object.assign(SET, JSON.parse(localStorage.settings)); } catch {}
@@ -39,7 +39,7 @@ function buttons(a) {
   if (a.installed) return open + more || '<p class="why">Open it from the Start menu</p>';
   return newest(a) ? b('go', 'get', 'Install', 'Install') + more : '';
 }
-const card = (a, v, act) => `<article class="app ${a.unavailable && !a.installed ? 'off' : ''}"><img src="${esc(a.logo)}" alt=""><h3>${esc(a.name)}</h3><div class="v">${v}</div><p class="d">${esc(a.desc)}</p><div class="act" id="act-${a.id}">${act}</div>${errors[a.id] ? `<p class="err" role="alert">${esc(errors[a.id])}</p>` : ''}</article>`;
+const card = (a, v, act) => `<article class="app ${a.unavailable && !a.installed ? 'off' : ''}"><img src="${esc(a.logo)}" alt=""><h3>${esc(a.name)}</h3><div class="v">${v}</div><p class="d">${esc(a.desc)}</p><div class="act" id="act-${a.id}">${act}</div>${errors[a.id] ? `<p class="err" role="alert">${esc(errors[a.id])}</p>` : ''}${inUse[a.id] && !jobs[a.id] ? `<button class="up shut" data-do="shut" data-id="${a.id}">Close and ${inUse[a.id].what}</button>` : ''}</article>`;
 
 function draw() {
   const f = document.activeElement?.dataset, key = f?.do && `[data-do="${f.do}"][data-id="${f.id}"]`;
@@ -126,23 +126,24 @@ async function updateAll() {
   if (rest.length) $('#rest').onclick = () => { dlg.close(); start(rest); };
 }
 
-function add(a, version, all) {
+function add(a, version, all, close) {
   if (jobs[a.id]) return;
-  delete errors[a.id];
+  delete errors[a.id]; delete inUse[a.id];
   jobs[a.id] = { text: 'Waiting its turn', part: 0 };
-  queue.push([a.id, version, all]);
+  queue.push([a.id, version, all, close]);
   draw(); next();
 }
 async function next() {
   if (running || !queue.length) return;
   running = true;
-  let [id, version, all] = queue.shift(), a = data.apps.find((x) => x.id === id), total;
+  let [id, version, all, close] = queue.shift(), a = data.apps.find((x) => x.id === id), total;
   if (!a) { delete jobs[id]; running = false; draw(); return next(); } // no longer in the list
   const step = (text, part) => { jobs[id] = { text, part }; const e = $(`#act-${id}`); if (e) e.innerHTML = working(jobs[id]); };
   const progress = new Channel();
   progress.onmessage = (s) => {
     if (!jobs[id]) return;
-    if (s === 'asking') step('Waiting for your OK in Windows');
+    if (s === 'closing') step(`Asking ${a.name} to close`);
+    else if (s === 'asking') step('Waiting for your OK in Windows');
     else if (s === 'placing') step('Installing');
     else step(`Downloading ${(s.downloading / 1e6).toFixed(1)} of ${size(total)}`, s.downloading / total);
   };
@@ -158,8 +159,14 @@ async function next() {
     }
     total = a.versions.find((v) => v.version === version).size;
     step('Starting the download', 0);
-    if (await invoke('install_app', { id, version, progress }) === 'installed') say(`${a.name} ${version} is installed.`);
-    else {
+    const got = await invoke('install_app', { id, version, close: !!close, progress });
+    if (got === 'installed') say(`${a.name} ${version} is installed.`);
+    else if (got.inuse) {
+      const { by } = got.inuse, at = a.versions.findIndex((v) => v.version === a.version), to = a.versions.findIndex((v) => v.version === version);
+      inUse[id] = { version: to ? version : null, what: at >= 0 && to > at ? 'Go Back' : 'Update' };
+      errors[id] = by ? `${by} is using ${a.name} in the background, so nothing was changed. If you close it, ${by} may lose its connection to ${a.name} until you open ${by} again.`
+        : `${a.name} is open, so nothing was changed. Save your work first. The button asks ${a.name} to quit.`;
+    } else {
       errors[id] = `Windows didn’t get your OK, so ${a.name} is still on ${a.version ?? 'the version it had'}. Nothing was changed.`;
       // One no ends the questions from Update All.
       const asks = ([other, , too]) => all && too && data.apps.find((x) => x.id === other)?.for_everyone;
@@ -239,6 +246,7 @@ document.addEventListener('click', (e) => {
     get() { dlg.close(); add(a, v ?? null); },
     all() { updateAll(); },
     back() { goBack(a, v); },
+    shut() { add(a, inUse[id].version, false, true); },
     unpin() { invoke('unpin', { id }).then(() => invoke('show')).then((d) => { data = d; dlg.close(); draw(); }).catch(tell); },
     github() { page('version', { id, version: newest(a).version }); },
     versions() { versions(a); },

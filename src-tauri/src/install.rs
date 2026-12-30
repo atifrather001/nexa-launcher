@@ -7,6 +7,7 @@ use crate::{
     catalog::{App, OWNER},
     installed::Installed,
     releases::{self, Version},
+    running::{self, InUse},
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -43,6 +44,8 @@ impl Drop for Work {
 pub enum Step {
     /// The bytes so far.
     Downloading(u64),
+    /// It was asked to quit, and may be asking about unsaved work.
+    Closing,
     /// Windows is asking whether the setup may change the PC.
     #[cfg_attr(not(windows), allow(dead_code))]
     Asking,
@@ -50,17 +53,20 @@ pub enum Step {
     Placing,
 }
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
     Installed,
+    /// It's running, and closing it wasn't agreed to. Nothing was changed.
+    InUse(InUse),
     /// They said no when Windows asked. Nothing was changed.
     #[cfg_attr(not(windows), allow(dead_code))]
     Declined,
 }
 
-/// `window` is the launcher's, so that Windows shows its question in front of it.
-pub fn install(app: &App, version: &Version, have: Option<&Installed>, folder: &Path, window: isize, progress: impl Fn(Step)) -> Result<Outcome, String> {
+/// With `close`, a running app is closed first. `window` is the launcher's, so that
+/// Windows shows its question in front of it.
+pub fn install(app: &App, version: &Version, have: Option<&Installed>, close: bool, folder: &Path, window: isize, progress: impl Fn(Step)) -> Result<Outcome, String> {
     let start = format!("https://github.com/{}/{}/releases/download/", OWNER, app.repo).to_lowercase();
     if !version.url.to_lowercase().starts_with(&start) {
         return Err("This download isn't from the app's own GitHub page, so it wasn't used. Check for updates and try again.".into());
@@ -68,36 +74,23 @@ pub fn install(app: &App, version: &Version, have: Option<&Installed>, folder: &
     if have.is_some_and(|h| h.for_everyone) && !app.win.as_ref().is_some_and(|w| w.everyone) {
         return Err(format!("{0} was installed for everyone on this PC in a way the launcher can't update. Uninstall it in Windows Settings, then install it here. Make a backup of your work first.", app.name));
     }
-    ready(app, have)?;
+    let path = have.and_then(|h| h.path.as_deref());
+    let in_use = || path.and_then(running::in_use);
+    if let Some(by) = in_use().filter(|_| !close) {
+        return Ok(Outcome::InUse(by));
+    }
     let work = Work::new(folder)?;
     let file = work.0.join(Path::new(&version.file).file_name().ok_or("The download has no name.")?);
     download(version, &file, |done| progress(Step::Downloading(done)))?;
-    // It may have been opened during the download.
-    ready(app, have)?;
-    put_in_place(app, version, have, &file, &work.0, window, progress)
-}
-
-fn ready(app: &App, have: Option<&Installed>) -> Result<(), String> {
-    match have.and_then(|h| h.path.as_deref()) {
-        Some(path) if is_running(path) => Err(format!("{} is open. Save your work, close it, then try again.", app.name)),
-        _ => Ok(()),
+    // Only now, so that it's closed for as short as possible. It may also have been opened since.
+    if let Some(by) = in_use() {
+        if !close {
+            return Ok(Outcome::InUse(by));
+        }
+        progress(Step::Closing);
+        running::close(path.unwrap_or(Path::new("")), &app.name)?;
     }
-}
-
-fn is_running(path: &Path) -> bool {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    // The .app itself, or the folder the .exe is in.
-    let folder = if cfg!(windows) { path.parent().unwrap_or(path) } else { path };
-    let folder = folder.to_string_lossy().to_lowercase();
-    let program = path.file_name().unwrap_or_default();
-    let mut system = System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::Always));
-    let running = system.processes().values().any(|p| match p.exe() {
-        Some(exe) => Path::new(&exe.to_string_lossy().to_lowercase()).starts_with(&folder),
-        // Windows doesn't say where another person's programs are, only their names.
-        None => cfg!(windows) && p.name().eq_ignore_ascii_case(program),
-    });
-    running
+    put_in_place(app, version, have, &file, &work.0, window, progress)
 }
 
 /// Saves the file, and keeps it only if it is exactly what GitHub has.
@@ -440,18 +433,11 @@ mod tests {
     }
 
     #[test]
-    fn sees_a_running_program() {
-        let me = std::env::current_exe().unwrap();
-        assert!(is_running(if cfg!(windows) { &me } else { me.parent().unwrap() }));
-        assert!(!is_running(Path::new("/nowhere/App.app/x.exe")));
-    }
-
-    #[test]
     fn only_the_apps_own_downloads() {
         let app = crate::catalog::find("nexaslate").unwrap();
         for url in ["https://github.com/someone/nexaslate/releases/download/v1/x.dmg", "https://example.com/x", ""] {
             let v = Version { version: "1".into(), date: String::new(), size: 1, file: "x.dmg".into(), digest: Some("sha256:00".into()), page: String::new(), url: url.into() };
-            assert!(install(app, &v, None, &temp("url"), 0, |_| ()).unwrap_err().contains("own GitHub page"));
+            assert!(install(app, &v, None, false, &temp("url"), 0, |_| ()).unwrap_err().contains("own GitHub page"));
         }
     }
 
@@ -491,7 +477,8 @@ mod tests {
         found.take(releases::check(crate::catalog::Computer::this(), &found, None, true), true);
         let versions = &found.apps[&app.id];
         let (new, old) = (&versions[0], versions.get(1).unwrap_or(&versions[0]));
-        let install = |v: &Version| install(app, v, find().as_ref(), &temp("install"), 0, |_| ());
+        let install_it = |v: &Version, close| install(app, v, find().as_ref(), close, &temp("install"), 0, |_| ());
+        let install = |v: &Version| install_it(v, false);
         let rounds = std::env::var("INSTALL_ROUNDS").map_or(1, |r| r.parse().unwrap());
         for v in [old, new, old].repeat(rounds) {
             install(v).unwrap();
@@ -515,14 +502,67 @@ mod tests {
         // Slow test machines need a while for the first open.
         let open = (0..30).any(|_| {
             std::thread::sleep(Duration::from_secs(2));
-            is_running(&path)
+            running::in_use(&path).is_some()
         });
         assert!(open, "{} didn't open", app.name);
         std::thread::sleep(Duration::from_secs(5));
-        assert!(is_running(&path), "{} didn't stay open", app.name);
-        assert!(install(new).unwrap_err().contains("is open"));
+        assert!(running::in_use(&path).is_some(), "{} didn't stay open", app.name);
+        assert_eq!(install(new), Ok(Outcome::InUse(InUse { by: None })));
         println!("{} opens, and isn't replaced while it's open", app.name);
+
+        // Close and Update, with nothing unsaved in it.
+        let started = Instant::now();
+        let result = install_it(new, true);
+        println!("{} close and update: {result:?} after {:?}", app.name, started.elapsed());
+        assert_eq!(result, Ok(Outcome::Installed));
+        assert_eq!(find().unwrap().version.as_deref(), Some(new.version.as_str()));
         let _ = opened.kill();
+    }
+
+    /// Another program runs the app without a window, as Claude does with NexaJot. The stand-in
+    /// for Claude is a copy of Node.js, in STAND_IN. It's asked to bring the app back or not:
+    /// INSTALL_ID=nexajot STAND_IN=/tmp/Claude.app/Contents/MacOS/Claude cargo test hidden_copies -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    #[cfg(any(target_os = "macos", windows))]
+    fn hidden_copies() {
+        const START: &str = "const { spawn } = require('child_process'); const go = () => spawn(process.argv[1], ['--mcp'], { stdio: 'pipe' }).on('exit', () => process.argv[2] === 'again' && setTimeout(go, 300)); go(); if (process.argv[2] !== 'again') go(); setInterval(() => {}, 1000)";
+        let app = crate::catalog::find(&std::env::var("INSTALL_ID").expect("INSTALL_ID")).unwrap();
+        let find = || crate::installed::find(std::slice::from_ref(app)).remove(0);
+        let mut found = releases::Found::default();
+        found.take(releases::check(crate::catalog::Computer::this(), &found, None, true), true);
+        let (new, old) = (&found.apps[&app.id][0], &found.apps[&app.id][1]);
+        let install = |v: &Version, close| install(app, v, find().as_ref(), close, &temp("install"), 0, |_| ());
+        assert_eq!(install(old, false), Ok(Outcome::Installed));
+        let path = find().unwrap().path.unwrap();
+        let program = if cfg!(windows) {
+            path.clone()
+        } else {
+            let folder = path.join("Contents/MacOS");
+            fs::read_dir(folder).unwrap().flatten().next().unwrap().path()
+        };
+        let stand_in = std::env::var("STAND_IN").expect("STAND_IN");
+        for how in ["once", "again"] {
+            assert_eq!(install(old, true), Ok(Outcome::Installed));
+            let mut claude = Command::new(&stand_in).args(["-e", START]).arg(&program).arg(how).spawn().unwrap();
+            std::thread::sleep(Duration::from_secs(8));
+            let seen = install(new, false);
+            println!("{how}: {seen:?}");
+            let closed = install(new, true);
+            println!("{how}: {closed:?}, now {:?}", find().unwrap().version);
+            let alive = claude.try_wait().unwrap().is_none();
+            let _ = claude.kill();
+            std::thread::sleep(Duration::from_secs(1));
+            assert_eq!(seen, Ok(Outcome::InUse(InUse { by: Some("Claude".into()) })));
+            assert!(alive, "the program that started it was closed too");
+            if how == "once" {
+                assert_eq!(closed, Ok(Outcome::Installed));
+                assert_eq!(find().unwrap().version.as_deref(), Some(new.version.as_str()));
+            } else {
+                assert!(closed.unwrap_err().contains("Claude keeps starting"));
+                assert_eq!(find().unwrap().version.as_deref(), Some(old.version.as_str()));
+            }
+        }
     }
 
     /// The same for an app that was installed for everyone on a PC. Windows may ask for an OK:
@@ -549,7 +589,7 @@ mod tests {
 
         for v in [new, old, new] {
             let steps = std::cell::RefCell::new(vec![]);
-            let result = install(app, v, find().as_ref(), &temp("install"), 0, |s| steps.borrow_mut().push(s)).unwrap();
+            let result = install(app, v, find().as_ref(), false, &temp("install"), 0, |s| steps.borrow_mut().push(s)).unwrap();
             assert_eq!(result, Outcome::Installed);
             assert!(steps.borrow().ends_with(&[Step::Asking, Step::Placing]));
             let now = find().unwrap();
@@ -573,7 +613,7 @@ mod tests {
         assert!(before.for_everyone);
         let mut found = releases::Found::default();
         found.take(releases::check(crate::catalog::Computer::Windows, &found, None, true), true);
-        let result = install(app, &found.apps[&app.id][1], Some(&before), &temp("refused"), 0, |_| ());
+        let result = install(app, &found.apps[&app.id][1], Some(&before), false, &temp("refused"), 0, |_| ());
         println!("refused: {result:?}");
         assert_ne!(result, Ok(Outcome::Installed));
         let after = find().unwrap();

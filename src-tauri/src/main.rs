@@ -5,6 +5,7 @@ mod install;
 mod installed;
 mod online;
 mod releases;
+mod running;
 
 use catalog::{Computer, OWNER, REPO};
 use install::{Outcome, Step};
@@ -151,9 +152,10 @@ fn unpin(app: AppHandle, id: &str, pins: State<Pinned>) {
     pin(&app, &pins, id, false);
 }
 
-/// Installs one version. Any but the newest is then kept until unpinned.
+/// Installs one version. Any but the newest is then kept until unpinned. `close` says
+/// that the person agreed to close the app first.
 #[tauri::command(async)]
-fn install_app(app: AppHandle, id: &str, version: &str, progress: Channel<Step>, window: tauri::WebviewWindow, known: State<Known>, pins: State<Pinned>, one: State<Installing>) -> Result<Outcome, String> {
+fn install_app(app: AppHandle, id: &str, version: &str, close: bool, progress: Channel<Step>, window: tauri::WebviewWindow, known: State<Known>, pins: State<Pinned>, one: State<Installing>) -> Result<Outcome, String> {
     let _one = one.0.try_lock().map_err(|_| "Another install is still running.")?;
     let apps = &catalog::now().apps;
     let at = apps.iter().position(|a| a.id == id).ok_or("That app isn't in the list.")?;
@@ -166,7 +168,7 @@ fn install_app(app: AppHandle, id: &str, version: &str, progress: Channel<Step>,
     };
     let have = installed::find(apps).swap_remove(at);
     let folder = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("download");
-    let result = install::install(&apps[at], &wanted, have.as_ref(), &folder, handle(&window), |step| {
+    let result = install::install(&apps[at], &wanted, have.as_ref(), close, &folder, handle(&window), |step| {
         PLACING.store(!matches!(step, Step::Downloading(_)), SeqCst);
         let _ = progress.send(step);
     });

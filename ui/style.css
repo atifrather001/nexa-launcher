@@ -72,3 +72,5 @@ input[type=checkbox]{width:24px;height:24px;accent-color:var(--blue);flex:none}
 .err{grid-column:1/-1;margin:8px 0 0;color:var(--org);font-size:14px}
 .warn{background:#2b1a0b;border-radius:10px;padding:12px 14px;margin:12px 0}
 .list .err{grid-column:2/-1;grid-row:3}
+.shut{grid-column:1/-1;justify-self:start;margin-top:8px}
+.list .shut{grid-column:2/-1;grid-row:4}
