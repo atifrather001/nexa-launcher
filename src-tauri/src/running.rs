@@ -42,16 +42,18 @@ fn look() -> System {
 
 /// The running copies of an app, without the processes that belong to another one of them.
 fn copies(system: &System, path: &Path) -> Vec<Copy> {
-    // Running programs are listed under their real place, not under a link to it.
-    let real = if cfg!(windows) { None } else { path.canonicalize().ok() };
-    let path = real.as_deref().unwrap_or(path);
-    // The .app itself, or the folder the .exe is in.
+    // The .app itself, or the folder the .exe is in. A program can be listed under a link
+    // to that place or under the real one.
     let folder = if cfg!(windows) { path.parent().unwrap_or(path) } else { path };
-    let folder = folder.to_string_lossy().to_lowercase();
+    let real = if cfg!(windows) { None } else { folder.canonicalize().ok() };
+    let folders = [Some(folder.to_path_buf()), real].map(|f| f.map(|f| f.to_string_lossy().to_lowercase()));
     let program = path.file_name().unwrap_or_default();
     let all = system.processes();
     let ours = |p: &Process| match p.exe() {
-        Some(exe) => Path::new(&exe.to_string_lossy().to_lowercase()).starts_with(&folder),
+        Some(exe) => {
+            let exe = exe.to_string_lossy().to_lowercase();
+            folders.iter().flatten().any(|f| Path::new(&exe).starts_with(f))
+        }
         // Windows doesn't say where another person's programs are, only their names.
         None => cfg!(windows) && p.name().eq_ignore_ascii_case(program),
     };
@@ -353,12 +355,13 @@ mod tests {
         let path = std::path::PathBuf::from(std::env::var("REFUSES").expect("REFUSES"));
         let mut open = std::process::Command::new(if cfg!(windows) { path.clone() } else { path.join("Contents/MacOS/Refuses") }).spawn().unwrap();
         std::thread::sleep(Duration::from_secs(5));
-        assert!(in_use(&path).is_some_and(|u| u.open));
+        let seen = in_use(&path);
         let started = Instant::now();
         let result = close(&path, "Refuses");
-        println!("{result:?} after {:?}", started.elapsed());
+        println!("{seen:?}, {result:?} after {:?}", started.elapsed());
         let alive = open.try_wait().unwrap().is_none();
         open.kill().unwrap();
+        assert!(seen.is_some_and(|u| u.open));
         assert!(result.unwrap_err().contains("unsaved work"));
         assert!(alive, "it was ended although it said no");
     }
